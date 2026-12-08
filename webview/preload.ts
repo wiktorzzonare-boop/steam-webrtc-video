@@ -1,28 +1,19 @@
 /**
- * This preload module is injected into all well known steam urls.
- * - Store
- * - Community
- * - etc
+ * Steam desktop chat runs inside about:blank popups spawned by SharedJSContext
+ * (steamloopback.host). The actual chat injection/PeerJS logic lives in
+ * frontend/index.tsx so it can access g_PopupManager and attach to those popups.
  *
- * It does NOT have access to React, or any other frameworks then the
- * raw DOM.
- *
- * This includes @steamclienthomebrew/millennium as its only made for the Steam
- * Client, not external, insecure pages.
+ * This webkit preload remains as a minimal fallback for webview contexts
+ * (e.g. steamcommunity.com/chat) where it is loaded directly.
  */
+export default function webkitMain(): void {
+  console.log("[SteamWebRTC] Webkit preload loaded:", window.location.href);
+}
 
-/**
- * This function is called by Millennium once this script has been loaded.
- * This is no guarantee that the DOM or window is.
- *
- * The frontend and backend will be loaded.
- */
-export default async function main() {
-  console.log("Attached to:", window.location.href);
-
-  const sum = await backend.add(100, 100, 100);
-  console.log("Result from add:", sum);
-
-  const result = await frontend.subtract(200, 100);
-  console.log("Result from subtract:", result.difference);
+if (typeof document !== "undefined") {
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", () => webkitMain());
+  } else {
+    webkitMain();
+  }
 }

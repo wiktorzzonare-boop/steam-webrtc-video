@@ -1,0 +1,930 @@
+import Peer, { type DataConnection, type MediaConnection } from "peerjs";
+import type {
+  CallState,
+  JoinRoomOptions,
+  ParticipantInfo,
+  PopupWindow,
+  RoomParticipant,
+  StreamKind,
+} from "./types";
+
+export const INVITE_PREFIX = "[SteamWebRTC]";
+export const PEER_ID_PREFIX = "steamwebrtc-room-";
+
+const STUN_SERVERS: RTCIceServer[] = [
+  { urls: "stun:stun.l.google.com:19302" },
+  { urls: "stun:stun.cloudflare.com:3478" },
+];
+
+// Optional custom TURN server (fill in to enable TURN relay for strict NATs).
+const TURN_SERVER_URL = ""; // e.g. "turn:turn.example.com:3478"
+const TURN_USERNAME = "";
+const TURN_CREDENTIAL = "";
+
+export let activeRoomId: string | null = null;
+export let isInCall = false;
+export let isScreenSharing = false;
+
+export const LOCAL_VIDEO_CONSTRAINTS: MediaTrackConstraints = {
+  width: { ideal: 1280 },
+  height: { ideal: 720 },
+};
+
+function getIceServers(): RTCIceServer[] {
+  const iceServers: RTCIceServer[] = [...STUN_SERVERS];
+  if (TURN_SERVER_URL && TURN_USERNAME && TURN_CREDENTIAL) {
+    iceServers.push({
+      urls: TURN_SERVER_URL,
+      username: TURN_USERNAME,
+      credential: TURN_CREDENTIAL,
+    });
+  }
+  return iceServers;
+}
+
+export function createRoomId(): string {
+  const c = (globalThis as unknown as { crypto?: Crypto }).crypto;
+  if (c?.getRandomValues) {
+    const bytes = new Uint8Array(6); // 12 hex chars
+    c.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  // Fallback only when crypto is unavailable.
+  let out = "";
+  for (let i = 0; i < 12; i++) out += Math.floor(Math.random() * 16).toString(16);
+  return out;
+}
+
+export function isValidRoomId(roomId: string): boolean {
+  return /^[a-f0-9]{12}$/i.test(roomId) || /^[a-zA-Z0-9_-]{8,32}$/.test(roomId);
+}
+
+export function extractInviteRoomId(text: string): string | null {
+  if (!text.includes(INVITE_PREFIX)) return null;
+  const match = text.match(/\(Rum:\s*([a-zA-Z0-9_-]{8,64})\)/);
+  if (match) {
+    const roomId = match[1];
+    return isValidRoomId(roomId) ? roomId : null;
+  }
+  const urlMatch = text.match(/[?&]room=([a-zA-Z0-9_-]{8,64})/);
+  if (urlMatch && isValidRoomId(urlMatch[1])) return urlMatch[1];
+  return null;
+}
+
+function stopStream(stream: MediaStream | null): void {
+  if (!stream) return;
+  for (const track of stream.getTracks()) {
+    try { track.stop(); } catch { /* ignore */ }
+  }
+}
+
+function closeDataConn(conn: DataConnection | null | undefined): void {
+  if (!conn) return;
+  try { conn.close(); } catch { /* ignore */ }
+}
+
+function closeMediaConn(conn: MediaConnection | null | undefined): void {
+  if (!conn) return;
+  try { conn.close(); } catch { /* ignore */ }
+}
+
+function createPeer(id: string | undefined): Peer {
+  return new Peer(id as string, {
+    debug: 0,
+    config: { iceServers: getIceServers() },
+  });
+}
+
+function waitForOpen(peer: Peer, timeoutMs = 10000): Promise<string> {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    const timer = setTimeout(() => {
+      if (done) return;
+      done = true;
+      reject(new Error("Peer open timeout"));
+    }, timeoutMs);
+    peer.once("open", (id: string) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(id);
+    });
+    peer.once("error", (err: Error) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      reject(err);
+    });
+  });
+}
+
+function getDisplayNameFallback(): string {
+  return `User-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function safeSend(conn: DataConnection | null | undefined, payload: unknown): void {
+  if (!conn || !conn.open) return;
+  try { conn.send(payload); } catch (err) { console.warn("[SteamWebRTC] Kunde inte skicka data:", err); }
+}
+
+function participantList(state: CallState): ParticipantInfo[] {
+  const list: ParticipantInfo[] = [];
+  if (state.localPeer?.id) {
+    list.push({ peerId: state.localPeer.id, displayName: state.localDisplayName });
+  }
+  for (const p of state.participants.values()) {
+    if (p.peerId) list.push({ peerId: p.peerId, displayName: p.displayName || p.peerId });
+  }
+  const seen = new Set<string>();
+  return list.filter((p) => {
+    if (seen.has(p.peerId)) return false;
+    seen.add(p.peerId);
+    return true;
+  });
+}
+
+function ensureParticipant(state: CallState, peerId: string, displayName?: string): RoomParticipant {
+  let p = state.participants.get(peerId);
+  if (!p) {
+    p = {
+      peerId,
+      displayName: displayName || peerId,
+      stream: null,
+      screenStream: null,
+      mediaConn: null,
+      screenConn: null,
+      incomingScreenConn: null,
+      dataConn: null,
+      audioMuted: false,
+      videoMuted: false,
+    };
+    state.participants.set(peerId, p);
+  } else if (displayName && p.displayName !== displayName) {
+    p.displayName = displayName;
+  }
+  return p;
+}
+
+function removeParticipant(state: CallState, peerId: string): RoomParticipant | null {
+  const p = state.participants.get(peerId);
+  if (!p) return null;
+  closeMediaConn(p.mediaConn);
+  closeMediaConn(p.screenConn);
+  closeMediaConn(p.incomingScreenConn);
+  closeDataConn(p.dataConn);
+  stopStream(p.stream);
+  stopStream(p.screenStream);
+  state.participants.delete(peerId);
+  return p;
+}
+
+function notifyParticipantsChanged(state: CallState): void {
+  state.emit({ type: "participants-changed" });
+}
+
+function broadcastRoster(state: CallState): void {
+  if (!state.isCoordinator) return;
+  const roster = participantList(state);
+  for (const p of state.participants.values()) {
+    safeSend(p.dataConn, { type: "roster", participants: roster });
+  }
+}
+
+function isCoordinatorPeerId(state: CallState, peerId: string): boolean {
+  return peerId === `${PEER_ID_PREFIX}${state.roomId}`;
+}
+
+function getCoordinatorId(roomId: string): string {
+  return `${PEER_ID_PREFIX}${roomId}`;
+}
+
+function getKnownPeerIds(state: CallState): string[] {
+  const ids = new Set<string>();
+  const localId = state.localPeer?.id;
+  if (localId) ids.add(localId);
+  for (const [peerId, p] of state.participants.entries()) {
+    if (peerId) ids.add(peerId);
+    if (p.dataConn?.open || p.mediaConn || p.incomingScreenConn) ids.add(peerId);
+  }
+  ids.delete(getCoordinatorId(state.roomId));
+  return Array.from(ids).sort();
+}
+
+function shouldTakeOverCoordinator(state: CallState): boolean {
+  if (state.isCoordinator || state.coordinatorPeer || state.intentionalHangup) return false;
+  const localId = state.localPeer?.id;
+  if (!localId) return false;
+  const ids = getKnownPeerIds(state);
+  // Only take over when there are still other participants; never resurrect an empty room.
+  const others = ids.filter((id) => id !== localId);
+  if (others.length === 0) return false;
+  return ids[0] === localId;
+}
+
+function scheduleCoordinatorTakeover(state: CallState, opts: JoinRoomOptions): void {
+  if (state.intentionalHangup || state.isCoordinator || state.coordinatorPeer || state.takeoverTimer != null) return;
+  const localId = state.localPeer?.id;
+  if (!localId) return;
+  const ids = getKnownPeerIds(state);
+  const rank = Math.max(0, ids.indexOf(localId));
+  const delay = 150 * rank + 80;
+  state.takeoverTimer = opts.win.setTimeout(() => {
+    state.takeoverTimer = null;
+    if (state.intentionalHangup || state.isCoordinator || state.coordinatorPeer) return;
+    if (!shouldTakeOverCoordinator(state)) {
+      // Not the chosen one; wait a bit then connect as client to whoever claimed coordinator.
+      opts.win.setTimeout(() => {
+        if (state.intentionalHangup || state.isCoordinator || state.coordinatorConn?.open) return;
+        void connectToCoordinator(state, opts, getCoordinatorId(state.roomId), 4000);
+      }, 400);
+      return;
+    }
+    void becomeCoordinator(state, opts, getCoordinatorId(state.roomId), true).catch((err) => {
+      console.warn("[SteamWebRTC] Coordinator takeover misslyckades:", err);
+    });
+  }, delay);
+}
+
+function metadataKind(md: unknown): StreamKind {
+  const m = md as { streamType?: string } | null | undefined;
+  return m?.streamType === "screen" ? "screen" : "camera";
+}
+
+export function getPeerConnection(conn: MediaConnection | null | undefined): RTCPeerConnection | null {
+  return ((conn as unknown as { peerConnection?: RTCPeerConnection } | null)?.peerConnection) ?? null;
+}
+
+export function getPrimaryPeerConnectionForParticipant(p: RoomParticipant): RTCPeerConnection | null {
+  return getPeerConnection(p.mediaConn) || getPeerConnection(p.incomingScreenConn) || getPeerConnection(p.screenConn);
+}
+
+function setupCameraMediaConn(state: CallState, opts: JoinRoomOptions, conn: MediaConnection): void {
+  const remotePeerId = conn.peer;
+  const p = ensureParticipant(state, remotePeerId);
+  if (p.mediaConn && p.mediaConn !== conn) closeMediaConn(p.mediaConn);
+  p.mediaConn = conn;
+
+  conn.on("stream", (remoteStream: MediaStream) => {
+    const rp = ensureParticipant(state, remotePeerId);
+    if (rp.stream && rp.stream !== remoteStream) stopStream(rp.stream);
+    rp.stream = remoteStream;
+    opts.onEvent({ type: "remote-stream", peerId: remotePeerId, stream: remoteStream, kind: "camera" });
+  });
+  conn.on("close", () => {
+    const rp = state.participants.get(remotePeerId);
+    if (rp && rp.mediaConn === conn) {
+      rp.mediaConn = null;
+      if (rp.stream) { stopStream(rp.stream); rp.stream = null; }
+      const fullyGone = !rp.dataConn && !rp.screenConn && !rp.incomingScreenConn && !rp.stream && !rp.screenStream;
+      if (fullyGone) {
+        state.participants.delete(remotePeerId);
+        opts.onEvent({ type: "remote-left", peerId: remotePeerId });
+      } else {
+        opts.onEvent({ type: "remote-stream", peerId: remotePeerId, stream: null, kind: "camera" });
+      }
+      notifyParticipantsChanged(state);
+      if (state.isCoordinator) broadcastRoster(state);
+    }
+  });
+  conn.on("error", (err: Error) => {
+    console.warn("[SteamWebRTC] MediaConnection error:", remotePeerId, err);
+  });
+}
+
+function setupScreenMediaConn(state: CallState, opts: JoinRoomOptions, conn: MediaConnection, outbound: boolean): void {
+  const remotePeerId = conn.peer;
+  const p = ensureParticipant(state, remotePeerId);
+  if (outbound) {
+    if (p.screenConn && p.screenConn !== conn) closeMediaConn(p.screenConn);
+    p.screenConn = conn;
+  } else {
+    if (p.incomingScreenConn && p.incomingScreenConn !== conn) closeMediaConn(p.incomingScreenConn);
+    p.incomingScreenConn = conn;
+  }
+
+  conn.on("stream", (remoteStream: MediaStream) => {
+    const rp = ensureParticipant(state, remotePeerId);
+    if (rp.screenStream && rp.screenStream !== remoteStream) stopStream(rp.screenStream);
+    rp.screenStream = remoteStream;
+    opts.onEvent({ type: "remote-stream", peerId: remotePeerId, stream: remoteStream, kind: "screen" });
+  });
+
+  const cleanup = () => {
+    const rp = state.participants.get(remotePeerId);
+    if (!rp) return;
+    const isMine = (outbound && rp.screenConn === conn) || (!outbound && rp.incomingScreenConn === conn);
+    if (!isMine) return;
+    if (outbound) rp.screenConn = null;
+    else rp.incomingScreenConn = null;
+    if (rp.screenStream) { stopStream(rp.screenStream); rp.screenStream = null; }
+    opts.onEvent({ type: "remote-stream", peerId: remotePeerId, stream: null, kind: "screen" });
+    notifyParticipantsChanged(state);
+  };
+
+  conn.on("close", cleanup);
+  conn.on("error", (err: Error) => {
+    console.warn("[SteamWebRTC] Screen MediaConnection error:", remotePeerId, err);
+  });
+}
+
+function placeCameraCall(state: CallState, opts: JoinRoomOptions, remotePeerId: string): void {
+  const localPeer = state.localPeer;
+  const localStream = state.localStream;
+  if (!localPeer || !localStream) return;
+  const p = ensureParticipant(state, remotePeerId);
+  if (p.mediaConn) return;
+  try {
+    const conn = localPeer.call(remotePeerId, localStream, {
+      metadata: { displayName: state.localDisplayName, roomId: state.roomId, streamType: "camera" },
+    });
+    if (!conn) return;
+    p.mediaConn = conn;
+    setupCameraMediaConn(state, opts, conn);
+  } catch (err) {
+    console.warn("[SteamWebRTC] Kunde inte ringa peer:", remotePeerId, err);
+  }
+}
+
+function placeScreenCall(state: CallState, opts: JoinRoomOptions, remotePeerId: string): void {
+  const localPeer = state.localPeer;
+  const screenStream = state.screenStream;
+  if (!localPeer || !screenStream) return;
+  const p = ensureParticipant(state, remotePeerId);
+  if (p.screenConn) return;
+  try {
+    const conn = localPeer.call(remotePeerId, screenStream, {
+      metadata: { displayName: state.localDisplayName, roomId: state.roomId, streamType: "screen" },
+    });
+    if (!conn) return;
+    p.screenConn = conn;
+    setupScreenMediaConn(state, opts, conn, true);
+  } catch (err) {
+    console.warn("[SteamWebRTC] Kunde inte dela skärm till peer:", remotePeerId, err);
+  }
+}
+
+function maybeConnectToPeer(state: CallState, opts: JoinRoomOptions, remotePeerId: string): void {
+  const localId = state.localPeer?.id;
+  const localPeer = state.localPeer;
+  if (!localId || !localPeer || !remotePeerId || localId === remotePeerId) return;
+  if (isCoordinatorPeerId(state, remotePeerId)) return;
+  const existing = state.participants.get(remotePeerId);
+
+  // Deterministic tie-breaking: lower id initiates camera/data.
+  if (localId < remotePeerId) {
+    if (!existing?.dataConn || !existing.dataConn.open) {
+      try {
+        const dconn = localPeer.connect(remotePeerId, { reliable: true, metadata: { displayName: state.localDisplayName } });
+        if (dconn) setupDataConn(state, opts, dconn);
+      } catch (err) {
+        console.warn("[SteamWebRTC] Kunde inte öppna data-kanal:", err);
+      }
+    }
+    if (!existing?.mediaConn) {
+      placeCameraCall(state, opts, remotePeerId);
+    }
+  }
+
+  // Screen share is published by the sharer to all peers (independent of tie-breaker) when active.
+  if (state.screenStream && !existing?.screenConn) {
+    placeScreenCall(state, opts, remotePeerId);
+  }
+}
+
+function broadcastScreenState(state: CallState, active: boolean): void {
+  for (const p of state.participants.values()) {
+    safeSend(p.dataConn, { type: active ? "screen-start" : "screen-stop", peerId: state.localPeer?.id, displayName: state.localDisplayName });
+  }
+}
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null;
+}
+
+function safeName(v: unknown, fallback: string): string {
+  if (typeof v !== "string") return fallback;
+  const s = v.replace(/[-]/g, "").trim().slice(0, 48);
+  return s || fallback;
+}
+
+function safePeerId(v: unknown): string | null {
+  if (typeof v !== "string") return null;
+  const s = v.trim();
+  if (!s || s.length > 128) return null;
+  if (!/^[a-zA-Z0-9:_-]+$/.test(s)) return null;
+  return s;
+}
+
+function handleDataMessage(state: CallState, opts: JoinRoomOptions, fromPeerId: string, data: unknown): void {
+  if (!isObject(data)) return;
+  const msg = data;
+  const type = typeof msg.type === "string" ? msg.type : "";
+  if (!type) return;
+
+  if (type === "announce") {
+    const name = safeName(msg.displayName, fromPeerId);
+    const p = ensureParticipant(state, fromPeerId, name);
+    p.displayName = name;
+    notifyParticipantsChanged(state);
+    if (state.isCoordinator) {
+      broadcastRoster(state);
+    }
+    maybeConnectToPeer(state, opts, fromPeerId);
+
+    const localId = state.localPeer?.id;
+    if (localId && localId > fromPeerId) {
+      if (!p.dataConn || !p.dataConn.open) {
+        try {
+          const dconn = state.localPeer!.connect(fromPeerId, { reliable: true, metadata: { displayName: state.localDisplayName } });
+          if (dconn) setupDataConn(state, opts, dconn);
+        } catch { /* ignore */ }
+      }
+      if (!p.mediaConn) placeCameraCall(state, opts, fromPeerId);
+      if (state.screenStream && !p.screenConn) placeScreenCall(state, opts, fromPeerId);
+    }
+    if (state.screenStream) {
+      safeSend(p.dataConn, { type: "screen-start", peerId: state.localPeer?.id, displayName: state.localDisplayName });
+    }
+    return;
+  }
+
+  if (type === "roster" && Array.isArray(msg.participants)) {
+    for (const item of msg.participants) {
+      if (!isObject(item)) continue;
+      const peerId = safePeerId(item.peerId);
+      const displayName = safeName(item.displayName, peerId || "Okänd");
+      if (!peerId || peerId === state.localPeer?.id) continue;
+      ensureParticipant(state, peerId, displayName);
+      maybeConnectToPeer(state, opts, peerId);
+    }
+    notifyParticipantsChanged(state);
+    return;
+  }
+
+  if (type === "screen-start") {
+    const peerId = safePeerId(msg.peerId) || fromPeerId;
+    const name = safeName(msg.displayName, peerId);
+    ensureParticipant(state, peerId, name);
+    return;
+  }
+
+  if (type === "screen-stop") {
+    const peerId = safePeerId(msg.peerId) || fromPeerId;
+    const p = state.participants.get(peerId);
+    if (p) {
+      if (p.incomingScreenConn) { closeMediaConn(p.incomingScreenConn); p.incomingScreenConn = null; }
+      if (p.screenStream) { stopStream(p.screenStream); p.screenStream = null; }
+      opts.onEvent({ type: "remote-stream", peerId, stream: null, kind: "screen" });
+      notifyParticipantsChanged(state);
+    }
+    return;
+  }
+
+  if (type === "leave" || type === "peer-left") {
+    const peerId = safePeerId(msg.peerId) || fromPeerId;
+    removeParticipant(state, peerId);
+    if (state.isCoordinator) broadcastRoster(state);
+    opts.onEvent({ type: "remote-left", peerId });
+    notifyParticipantsChanged(state);
+  }
+}
+
+function setupDataConn(state: CallState, opts: JoinRoomOptions, conn: DataConnection): void {
+  const remotePeerId = conn.peer;
+
+  if (isCoordinatorPeerId(state, remotePeerId)) {
+    state.coordinatorConn = conn;
+    conn.on("open", () => {
+      safeSend(conn, { type: "announce", peerId: state.localPeer?.id, displayName: state.localDisplayName });
+      if (state.screenStream) safeSend(conn, { type: "screen-start", peerId: state.localPeer?.id, displayName: state.localDisplayName });
+    });
+    conn.on("data", (data: unknown) => handleDataMessage(state, opts, remotePeerId, data));
+    conn.on("close", () => {
+      if (state.coordinatorConn === conn) state.coordinatorConn = null;
+      // Coordinator left/freed the room ID: remaining peers elect a new coordinator.
+      if (!state.intentionalHangup && !state.isCoordinator) {
+        scheduleCoordinatorTakeover(state, opts);
+      }
+    });
+    conn.on("error", (err: Error) => { console.warn("[SteamWebRTC] Coordinator DataConnection error:", err); });
+    return;
+  }
+
+  // Ignore liveness probe connections (join liveness check). Do not create participant state.
+  const meta = (conn as unknown as { metadata?: unknown }).metadata as { probe?: boolean } | undefined;
+  if (meta?.probe) {
+    conn.on("open", () => { try { conn.close(); } catch { /* ignore */ } });
+    conn.on("error", () => { /* ignore */ });
+    return;
+  }
+
+  const p = ensureParticipant(state, remotePeerId);
+  if (p.dataConn && p.dataConn !== conn) closeDataConn(p.dataConn);
+  p.dataConn = conn;
+
+  conn.on("open", () => {
+    safeSend(conn, { type: "announce", peerId: state.localPeer?.id, displayName: state.localDisplayName });
+    if (state.screenStream) {
+      safeSend(conn, { type: "screen-start", peerId: state.localPeer?.id, displayName: state.localDisplayName });
+    }
+    if (state.isCoordinator) broadcastRoster(state);
+  });
+  conn.on("data", (data: unknown) => handleDataMessage(state, opts, remotePeerId, data));
+  conn.on("close", () => {
+    const rp = state.participants.get(remotePeerId);
+    if (rp && rp.dataConn === conn) rp.dataConn = null;
+    if (state.isCoordinator) {
+      const rp2 = state.participants.get(remotePeerId);
+      if (rp2 && !rp2.mediaConn && !rp2.incomingScreenConn && !rp2.screenConn && !rp2.stream && !rp2.screenStream) {
+        removeParticipant(state, remotePeerId);
+        broadcastRoster(state);
+        opts.onEvent({ type: "remote-left", peerId: remotePeerId });
+        notifyParticipantsChanged(state);
+      } else {
+        broadcastRoster(state);
+      }
+    }
+  });
+  conn.on("error", (err: Error) => { console.warn("[SteamWebRTC] DataConnection error:", remotePeerId, err); });
+}
+
+async function connectToCoordinator(state: CallState, opts: JoinRoomOptions, coordinatorId: string, timeoutMs = 5000): Promise<void> {
+  const localPeer = state.localPeer;
+  if (!localPeer) return;
+  await new Promise<void>((resolve) => {
+    let settled = false;
+    const finish = () => { if (settled) return; settled = true; resolve(); };
+    try {
+      const conn = localPeer.connect(coordinatorId, { reliable: true, metadata: { displayName: state.localDisplayName } });
+      if (!conn) { finish(); return; }
+      setupDataConn(state, opts, conn);
+      conn.once("open", () => finish());
+      conn.once("error", () => finish());
+      setTimeout(finish, timeoutMs);
+    } catch {
+      finish();
+    }
+  });
+}
+
+async function becomeCoordinator(state: CallState, opts: JoinRoomOptions, coordinatorId: string, connectOnUnavailable = true): Promise<boolean> {
+  const coordPeer = createPeer(coordinatorId);
+  state.coordinatorPeer = coordPeer;
+  state.isCoordinator = true;
+  let unavailable = false;
+
+  coordPeer.on("connection", (conn: DataConnection) => { setupDataConn(state, opts, conn); });
+  coordPeer.on("error", (err: Error & { type?: string }) => {
+    if (err.type === "unavailable-id") { unavailable = true; return; }
+    console.warn("[SteamWebRTC] Coordinator peer error:", err);
+  });
+
+  try {
+    await waitForOpen(coordPeer, 8000);
+    console.log("[SteamWebRTC] Coordinator för rum:", state.roomId);
+    return true;
+  } catch (err) {
+    state.isCoordinator = false;
+    try { coordPeer.destroy(); } catch { /* ignore */ }
+    state.coordinatorPeer = null;
+    if (unavailable || (err as { type?: string } | null)?.type === "unavailable-id") {
+      console.log("[SteamWebRTC] Rum finns redan, ansluter som klient:", state.roomId);
+    } else {
+      console.warn("[SteamWebRTC] Kunde inte bli coordinator, ansluter som klient:", err);
+    }
+    if (connectOnUnavailable) {
+      await connectToCoordinator(state, opts, coordinatorId);
+    }
+    return false;
+  }
+}
+
+
+export async function getLocalMedia(win: PopupWindow): Promise<{ stream: MediaStream; note: string }> {
+  const nav = win.navigator as Navigator & { mediaDevices?: MediaDevices };
+  if (!nav.mediaDevices || !nav.mediaDevices.getUserMedia) {
+    throw new Error("Kamera/mikrofon är inte tillgänglig i denna kontext (getUserMedia saknas). Starta Steam med WebRTC-flaggorna (se scripts/).");
+  }
+
+  let stream: MediaStream | null = null;
+  let note = "";
+
+  const audioConstraints: MediaTrackConstraints = {
+    echoCancellation: true,
+    noiseSuppression: true,
+    autoGainControl: true,
+  };
+  const attempts: Array<{ constraints: MediaStreamConstraints; noteOnSuccess: string; warn: string }> = [
+    { constraints: { video: LOCAL_VIDEO_CONSTRAINTS, audio: audioConstraints }, noteOnSuccess: "", warn: "getUserMedia(1280x720) misslyckades, försöker enklare videoläge" },
+    { constraints: { video: true, audio: audioConstraints }, noteOnSuccess: "", warn: "getUserMedia(video+audio) misslyckades, försöker enbart ljud" },
+    { constraints: { video: false, audio: audioConstraints }, noteOnSuccess: "Ingen kamera hittades, kör enbart ljud.", warn: "getUserMedia(audio) misslyckades, fortsätter utan lokal media" },
+  ];
+
+  for (const attempt of attempts) {
+    try {
+      stream = await nav.mediaDevices.getUserMedia(attempt.constraints);
+      note = attempt.noteOnSuccess;
+      break;
+    } catch (err) {
+      console.warn(`[SteamWebRTC] ${attempt.warn}:`, err);
+    }
+  }
+
+  if (!stream) {
+    const MediaStreamCtor = (win as unknown as { MediaStream?: typeof MediaStream }).MediaStream || MediaStream;
+    stream = new MediaStreamCtor();
+    note = "Ingen kamera/mikrofon hittades. Ansluter utan lokal media (du kan ta emot och dela skärm).";
+  }
+
+  console.log("[SteamWebRTC] Tracks:", "audio=", stream.getAudioTracks().map((t) => t.label), "video=", stream.getVideoTracks().map((t) => t.label));
+  return { stream, note };
+}
+
+export async function enumerateMediaDevices(win: PopupWindow): Promise<{ mics: MediaDeviceInfo[]; cams: MediaDeviceInfo[]; speakers: MediaDeviceInfo[] }> {
+  const nav = win.navigator as Navigator & { mediaDevices?: MediaDevices };
+  if (!nav.mediaDevices?.enumerateDevices) return { mics: [], cams: [], speakers: [] };
+  try {
+    const devices = await nav.mediaDevices.enumerateDevices();
+    return {
+      mics: devices.filter((d) => d.kind === "audioinput"),
+      cams: devices.filter((d) => d.kind === "videoinput"),
+      speakers: devices.filter((d) => d.kind === "audiooutput"),
+    };
+  } catch {
+    return { mics: [], cams: [], speakers: [] };
+  }
+}
+
+export async function replaceVideoTrackByDevice(state: CallState, deviceId: string, win: PopupWindow): Promise<MediaStreamTrack> {
+  const nav = win.navigator as Navigator & { mediaDevices?: MediaDevices };
+  if (!nav.mediaDevices?.getUserMedia) throw new Error("Kunde inte byta kamera: getUserMedia saknas.");
+  const newStream = await nav.mediaDevices.getUserMedia({ video: { ...LOCAL_VIDEO_CONSTRAINTS, deviceId: { exact: deviceId } }, audio: false });
+  const newTrack = newStream.getVideoTracks()[0];
+  if (!newTrack) { stopStream(newStream); throw new Error("Ingen videospår från vald kamera."); }
+  const localStream = state.localStream;
+  if (!localStream) { stopStream(newStream); throw new Error("Ingen lokal stream."); }
+  const oldTrack = localStream.getVideoTracks()[0];
+  newTrack.enabled = oldTrack ? oldTrack.enabled : true;
+  if (oldTrack) { localStream.removeTrack(oldTrack); try { oldTrack.stop(); } catch { /* ignore */ } }
+  localStream.addTrack(newTrack);
+  for (const t of newStream.getTracks()) { if (t !== newTrack) { try { t.stop(); } catch { /* ignore */ } } }
+
+  for (const p of state.participants.values()) {
+    const pc = getPeerConnection(p.mediaConn);
+    if (!pc) continue;
+    const sender = pc.getSenders().find((s) => s.track?.kind === "video");
+    if (sender) {
+      try { await sender.replaceTrack(newTrack); } catch (err) { console.warn("[SteamWebRTC] replaceTrack video failed:", err); }
+    }
+  }
+  return newTrack;
+}
+
+export async function replaceAudioTrackByDevice(state: CallState, deviceId: string, win: PopupWindow): Promise<MediaStreamTrack> {
+  const nav = win.navigator as Navigator & { mediaDevices?: MediaDevices };
+  if (!nav.mediaDevices?.getUserMedia) throw new Error("Kunde inte byta mikrofon: getUserMedia saknas.");
+  const newStream = await nav.mediaDevices.getUserMedia({ audio: { deviceId: { exact: deviceId } }, video: false });
+  const newTrack = newStream.getAudioTracks()[0];
+  if (!newTrack) throw new Error("Ingen ljudspår från vald mikrofon.");
+  const localStream = state.localStream;
+  if (!localStream) throw new Error("Ingen lokal stream.");
+  const oldTrack = localStream.getAudioTracks()[0];
+  if (oldTrack) { localStream.removeTrack(oldTrack); try { oldTrack.stop(); } catch { /* ignore */ } }
+  localStream.addTrack(newTrack);
+
+  for (const p of state.participants.values()) {
+    const pc = getPeerConnection(p.mediaConn);
+    if (!pc) continue;
+    const sender = pc.getSenders().find((s) => s.track?.kind === "audio");
+    if (sender) {
+      try { await sender.replaceTrack(newTrack); } catch (err) { console.warn("[SteamWebRTC] replaceTrack audio failed:", err); }
+    }
+  }
+  return newTrack;
+}
+
+async function getDisplayMediaStream(win: PopupWindow): Promise<MediaStream> {
+  const nav = win.navigator as Navigator & {
+    mediaDevices?: MediaDevices & {
+      getDisplayMedia?: (constraints?: DisplayMediaStreamOptions) => Promise<MediaStream>;
+    };
+  };
+
+  if (!nav.mediaDevices || typeof nav.mediaDevices.getDisplayMedia !== "function") {
+    throw new Error("getDisplayMedia stöds inte i denna miljö. Starta Steam med WebRTC-flaggorna (se scripts/) och kontrollera att PipeWire/portal är aktivt.");
+  }
+
+  try {
+    const stream = await nav.mediaDevices.getDisplayMedia({
+      video: { frameRate: { ideal: 30, max: 60 } },
+      audio: false,
+    });
+    if (stream.getVideoTracks().length > 0) return stream;
+    stopStream(stream);
+    throw new Error("getDisplayMedia returnerade ingen videospår.");
+  } catch (err) {
+    console.error("[SteamWebRTC] Skärmdelning misslyckades:", err);
+    const e = err as { name?: string; message?: string } | null;
+    const name = e?.name || "Error";
+    const message = e?.message || String(err);
+    throw new Error(`${name}: ${message}`);
+  }
+}
+
+export async function startScreenShare(state: CallState, win: PopupWindow): Promise<MediaStream | null> {
+  if (state.screenStream) return state.screenStream;
+  const screenStream = await getDisplayMediaStream(win);
+  const track = screenStream.getVideoTracks()[0];
+  if (!track) {
+    stopStream(screenStream);
+    return null;
+  }
+  for (const t of screenStream.getTracks()) {
+    if (t.id !== track.id) { try { t.stop(); } catch { /* ignore */ } }
+  }
+  state.screenStream = screenStream;
+  isScreenSharing = true;
+  state.emit({ type: "local-screen", stream: screenStream });
+
+  const opts: JoinRoomOptions = { roomId: state.roomId, win, displayName: state.localDisplayName, onEvent: state.emit };
+  for (const [, p] of state.participants.entries()) {
+    if (!p.dataConn && !p.mediaConn) continue;
+    if (!p.screenConn) placeScreenCall(state, opts, p.peerId);
+  }
+  broadcastScreenState(state, true);
+
+  track.onended = () => {
+    void stopScreenShare(state).catch((err) => {
+      console.warn("[SteamWebRTC] Kunde inte stoppa skärmdelning efter onended:", err);
+    });
+  };
+
+  return screenStream;
+}
+
+export async function stopScreenShare(state: CallState): Promise<void> {
+  if (!state.screenStream) return;
+  const stream = state.screenStream;
+  state.screenStream = null;
+  isScreenSharing = false;
+  stopStream(stream);
+
+  for (const p of state.participants.values()) {
+    if (p.screenConn) {
+      closeMediaConn(p.screenConn);
+      p.screenConn = null;
+    }
+  }
+  broadcastScreenState(state, false);
+  state.emit({ type: "local-screen", stream: null });
+}
+
+export function hangupCall(state: CallState): void {
+  state.intentionalHangup = true;
+  if (state.takeoverTimer != null) {
+    try { clearTimeout(state.takeoverTimer as unknown as number); } catch { /* ignore */ }
+    state.takeoverTimer = null;
+  }
+  try {
+    const myId = state.localPeer?.id;
+    for (const p of state.participants.values()) {
+      safeSend(p.dataConn, { type: "peer-left", peerId: myId });
+      safeSend(p.dataConn, { type: "leave", peerId: myId });
+      safeSend(p.dataConn, { type: "screen-stop", peerId: myId });
+    }
+  } catch (err) {
+    console.warn("[SteamWebRTC] Fel vid leave-broadcast:", err);
+  } finally {
+    try {
+      for (const peerId of Array.from(state.participants.keys())) {
+        removeParticipant(state, peerId);
+      }
+    } catch { /* ignore */ }
+
+    try { stopStream(state.screenStream); } catch { /* ignore */ }
+    state.screenStream = null;
+    try { stopStream(state.localStream); } catch { /* ignore */ }
+    state.localStream = null;
+
+    try { closeDataConn(state.coordinatorConn); } catch { /* ignore */ }
+    state.coordinatorConn = null;
+
+    if (state.coordinatorPeer) { try { state.coordinatorPeer.destroy(); } catch { /* ignore */ } state.coordinatorPeer = null; }
+    if (state.localPeer) { try { state.localPeer.destroy(); } catch { /* ignore */ } state.localPeer = null; }
+    state.isCoordinator = false;
+    state.participants.clear();
+    activeRoomId = null;
+    isInCall = false;
+    isScreenSharing = false;
+  }
+}
+
+export function hangUp(state: CallState): void {
+  hangupCall(state);
+}
+
+export async function joinRoom(opts: JoinRoomOptions): Promise<CallState> {
+  const mode = opts.mode ?? "host-or-join";
+  if (!isValidRoomId(opts.roomId)) throw new Error("Ogiltigt rum-ID.");
+  const localDisplayName = opts.displayName || getDisplayNameFallback();
+  const state: CallState = {
+    roomId: opts.roomId,
+    localPeer: null,
+    coordinatorPeer: null,
+    coordinatorConn: null,
+    isCoordinator: false,
+    localStream: null,
+    screenStream: null,
+    participants: new Map(),
+    mediaNote: "",
+    localDisplayName,
+    emit: opts.onEvent,
+    intentionalHangup: false,
+    takeoverTimer: null,
+  };
+  opts.onStateCreated?.(state);
+  activeRoomId = opts.roomId;
+  isInCall = true;
+
+  opts.onEvent({ type: "status", message: "Startar lokal kamera/mikrofon..." });
+  try {
+    const { stream, note } = await getLocalMedia(opts.win);
+    state.localStream = stream;
+    state.mediaNote = note;
+    opts.onEvent({ type: "local-stream", stream });
+    if (note) opts.onEvent({ type: "media-note", message: note });
+  } catch (err) {
+    // Keep join flow recoverable; proceed without local media.
+    const msg = err instanceof Error ? err.message : String(err);
+    state.mediaNote = `Ingen lokal media: ${msg}`;
+    opts.onEvent({ type: "media-note", message: state.mediaNote });
+  }
+
+  opts.onEvent({ type: "status", message: `Ansluter till rum ${opts.roomId}...${state.mediaNote ? " " + state.mediaNote : ""}` });
+  const localPeer = createPeer(undefined);
+  state.localPeer = localPeer;
+
+  localPeer.on("call", (incoming: MediaConnection) => {
+    const remotePeerId = incoming.peer;
+    const kind = metadataKind(incoming.metadata);
+    const name = (incoming.metadata as { displayName?: string } | undefined)?.displayName;
+    ensureParticipant(state, remotePeerId, name);
+    try {
+      if (kind === "screen") {
+        incoming.answer();
+        setupScreenMediaConn(state, opts, incoming, false);
+      } else {
+        if (state.localStream) incoming.answer(state.localStream);
+        else incoming.answer();
+        setupCameraMediaConn(state, opts, incoming);
+      }
+    } catch (err) {
+      console.warn("[SteamWebRTC] Kunde inte svara på samtal:", err);
+    }
+  });
+
+  localPeer.on("connection", (conn: DataConnection) => {
+    setupDataConn(state, opts, conn);
+  });
+
+  localPeer.on("error", (err: Error & { type?: string }) => {
+    console.error("[SteamWebRTC] Peer-fel:", err);
+    opts.onEvent({ type: "status", message: `Peer-fel: ${err.message}`, isError: true });
+  });
+
+  localPeer.on("disconnected", () => {
+    if (state.intentionalHangup) return;
+    opts.onEvent({ type: "status", message: "Frånkopplad från signalservern. Försöker återansluta..." });
+    try { localPeer.reconnect(); } catch { /* ignore */ }
+  });
+
+  await waitForOpen(localPeer, 10000);
+  opts.onEvent({ type: "status", message: `Ansluten som ${state.localDisplayName}. Går med i rum ${opts.roomId}...${state.mediaNote ? " " + state.mediaNote : ""}` });
+
+  try {
+    const coordinatorId = getCoordinatorId(opts.roomId);
+    if (mode === "join") {
+      // Do not claim coordinator ID for joins. Guest-connect only with timeout.
+      await connectToCoordinator(state, opts, coordinatorId, 2500);
+      const start = Date.now();
+      while (Date.now() - start < 2500) {
+        if (state.coordinatorConn?.open) break;
+        await new Promise<void>((r) => opts.win.setTimeout(() => r(), 150));
+      }
+      if (!state.coordinatorConn || !state.coordinatorConn.open) {
+        throw new Error("Samtalet avslutat eller hittades inte.");
+      }
+    } else {
+      await becomeCoordinator(state, opts, coordinatorId, true);
+    }
+
+    opts.onEvent({ type: "status", message: `I rum ${opts.roomId}. Väntar på deltagare...${state.mediaNote ? " " + state.mediaNote : ""}` });
+    return state;
+  } catch (err) {
+    // Ensure no leaked peers/media when join/start fails (dead room / timeout / error).
+    hangupCall(state);
+    throw err;
+  }
+}
+
+

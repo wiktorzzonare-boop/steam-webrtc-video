@@ -1,0 +1,983 @@
+import type { CallState, OverlayHandle, PopupWindow } from "./types";
+import { getWinContext } from "./state";
+import {
+  enumerateMediaDevices,
+  getPrimaryPeerConnectionForParticipant,
+  hangupCall,
+  joinRoom,
+  replaceAudioTrackByDevice,
+  replaceVideoTrackByDevice,
+  startScreenShare,
+  stopScreenShare,
+} from "./webrtcRoom";
+import { DEFAULT_WEB_CLIENT_BASE_URL, getLocalSteamDisplayName, getWebClientBaseUrl, playCallChime, sendDirectSteamMessage, sendInviteToFriend, setAllVideosamtalButtonsEnabled, setWebClientBaseUrl } from "./chatBridge";
+
+type TileKind = "camera" | "screen";
+type TileId = string;
+
+interface TileRecord {
+  id: TileId;
+  peerId: string;
+  kind: TileKind;
+  tile: HTMLDivElement;
+  video: HTMLVideoElement;
+  nameBadge: HTMLDivElement;
+  signalBadge: HTMLDivElement;
+  mutedBadge: HTMLDivElement;
+  placeholder: HTMLDivElement;
+  menu: HTMLDivElement;
+  volumeWrap: HTMLDivElement | null;
+  displayName: string;
+}
+
+interface AudioMeter {
+  ctx: AudioContext;
+  analyser: AnalyserNode;
+  source: MediaStreamAudioSourceNode;
+  data: Uint8Array<ArrayBuffer>;
+}
+
+interface OverlayRuntime {
+  handle: OverlayHandle;
+  win: PopupWindow;
+  roomId: string;
+  tiles: Map<TileId, TileRecord>;
+  spotlightId: TileId | null;
+  fullscreen: boolean;
+  statsTimer: number | null;
+  callTimer: number | null;
+  callStartedAt: number;
+  menuCloser: ((e: MouseEvent) => void) | null;
+  miniChat: { wrap: HTMLDivElement; title: HTMLDivElement; input: HTMLInputElement; target: string } | null;
+  localDisplayName: string;
+  selectedSpeakerId: string;
+  audioMeters: Map<string, AudioMeter>;
+  activeSpeakerPeerId: string | null;
+  idleTimer: number | null;
+  controlsVisible: boolean;
+  keyHandler: ((e: KeyboardEvent) => void) | null;
+  fsHandler: (() => void) | null;
+  webkitFsHandler: (() => void) | null;
+  invitePopover: HTMLDivElement | null;
+  invitedFriends: Set<string>;
+}
+
+function el<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K): HTMLElementTagNameMap[K] {
+  return doc.createElement(tag);
+}
+
+function setStyles(node: HTMLElement, styles: Partial<CSSStyleDeclaration>): void {
+  Object.assign(node.style, styles);
+}
+
+function makeButton(doc: Document, label: string, bg: string): HTMLButtonElement {
+  const btn = el(doc, "button");
+  btn.type = "button";
+  btn.textContent = label;
+  setStyles(btn, {
+    backgroundColor: bg, color: "#ffffff", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "3px",
+    padding: "6px 10px", cursor: "pointer", fontSize: "12px", lineHeight: "1.2",
+    fontFamily: '"Motiva Sans", Arial, sans-serif', whiteSpace: "nowrap",
+  });
+  return btn;
+}
+
+function makeSelect(doc: Document, label: string): { wrap: HTMLDivElement; select: HTMLSelectElement } {
+  const wrap = el(doc, "div");
+  setStyles(wrap, { display: "flex", flexDirection: "column", gap: "2px", minWidth: "0", flex: "1 1 140px" });
+  const lab = el(doc, "label");
+  lab.textContent = label;
+  setStyles(lab, { fontSize: "10px", color: "#8f98a0" });
+  const select = el(doc, "select");
+  setStyles(select, {
+    width: "100%", minWidth: "0", backgroundColor: "#1b2838", color: "#c7d5e0",
+    border: "1px solid #3d6c8f", borderRadius: "3px", padding: "4px 6px", fontSize: "11px",
+    fontFamily: '"Motiva Sans", Arial, sans-serif',
+  });
+  wrap.appendChild(lab); wrap.appendChild(select);
+  return { wrap, select };
+}
+
+function svgEl<K extends keyof SVGElementTagNameMap>(doc: Document, tag: K): SVGElementTagNameMap[K] {
+  return doc.createElementNS("http://www.w3.org/2000/svg", tag);
+}
+
+function makeSignalIcon(doc: Document, bars: number, color: string, title: string): SVGSVGElement {
+  const svg = svgEl(doc, "svg");
+  svg.setAttribute("viewBox", "0 0 20 14"); svg.setAttribute("width", "20"); svg.setAttribute("height", "14");
+  svg.setAttribute("aria-label", title); (svg as unknown as HTMLElement).title = title;
+  const heights = [3, 6, 9, 12];
+  for (let i = 0; i < 4; i++) {
+    const rect = svgEl(doc, "rect");
+    rect.setAttribute("x", String(1 + i * 5)); rect.setAttribute("y", String(13 - heights[i]));
+    rect.setAttribute("width", "3"); rect.setAttribute("height", String(heights[i]));
+    rect.setAttribute("rx", "0.8"); rect.setAttribute("fill", i < bars ? color : "rgba(255,255,255,0.2)");
+    svg.appendChild(rect);
+  }
+  return svg;
+}
+
+function setSignalBadge(doc: Document, badge: HTMLDivElement, bars: number, color: string, title: string): void {
+  badge.replaceChildren(); badge.appendChild(makeSignalIcon(doc, bars, color, title)); badge.title = title;
+}
+
+function tileId(peerId: string, kind: TileKind): TileId { return `${peerId}:${kind}`; }
+
+function createTile(doc: Document, id: TileId, peerId: string, kind: TileKind, name: string): TileRecord {
+  const tile = el(doc, "div"); tile.setAttribute("data-tile-id", id);
+  setStyles(tile, { position: "relative", backgroundColor: "#0e141b", borderRadius: "4px", overflow: "hidden", minHeight: "140px", aspectRatio: "16 / 9", border: "1px solid #2a475e", cursor: "pointer", transition: "box-shadow 120ms ease, border-color 120ms ease" });
+  const video = el(doc, "video");
+  video.autoplay = true; video.playsInline = true; video.muted = peerId === "local"; video.defaultMuted = peerId === "local";
+  const isLocalCam = peerId === "local" && kind === "camera";
+  setStyles(video, { width: "100%", height: "100%", objectFit: kind === "screen" ? "contain" : "cover", display: "block", backgroundColor: "#0e141b", transform: isLocalCam ? "scaleX(-1)" : "none" });
+  const placeholder = el(doc, "div");
+  setStyles(placeholder, { position: "absolute", inset: "0", display: "flex", alignItems: "center", justifyContent: "center", color: "#8f98a0", fontSize: "12px", fontFamily: '"Motiva Sans", Arial, sans-serif', pointerEvents: "none", padding: "8px", textAlign: "center" });
+  placeholder.textContent = peerId === "local" ? (kind === "screen" ? "Din skärm" : "Ingen kamerabild") : "Väntar på video...";
+  const nameBadge = el(doc, "div"); nameBadge.textContent = name;
+  setStyles(nameBadge, { position: "absolute", left: "8px", bottom: "8px", fontSize: "11px", color: "#dce6ee", backgroundColor: "rgba(15,20,28,0.72)", padding: "3px 7px", borderRadius: "4px", maxWidth: "calc(100% - 72px)", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap", pointerEvents: "none", border: "1px solid rgba(255,255,255,0.08)" });
+  const signalBadge = el(doc, "div");
+  setStyles(signalBadge, { position: "absolute", right: "8px", bottom: "8px", display: "inline-flex", alignItems: "center", justifyContent: "center", backgroundColor: "rgba(15,20,28,0.72)", padding: "3px 6px", borderRadius: "4px", border: "1px solid rgba(255,255,255,0.08)", minWidth: "28px", minHeight: "20px" });
+  setSignalBadge(doc, signalBadge, 4, "#7ed957", "Lokal");
+  const mutedBadge = el(doc, "div"); mutedBadge.textContent = "Tystad lokalt";
+  setStyles(mutedBadge, { position: "absolute", right: "8px", top: "8px", fontSize: "10px", color: "#ffcf99", backgroundColor: "rgba(15,20,28,0.82)", padding: "2px 6px", borderRadius: "4px", display: "none", border: "1px solid rgba(255,255,255,0.08)" });
+  const menu = el(doc, "div");
+  setStyles(menu, { position: "absolute", left: "8px", top: "8px", display: "none", flexDirection: "column", gap: "4px", backgroundColor: "rgba(20,28,38,0.96)", border: "1px solid #3d6c8f", borderRadius: "4px", padding: "6px", zIndex: "20", minWidth: "170px", boxShadow: "0 6px 18px rgba(0,0,0,0.5)" });
+  tile.append(video, placeholder, nameBadge, signalBadge, mutedBadge, menu);
+  return { id, peerId, kind, tile, video, nameBadge, signalBadge, mutedBadge, placeholder, menu, volumeWrap: null, displayName: name };
+}
+
+async function applySinkId(video: HTMLVideoElement, sinkId: string): Promise<void> {
+  const anyVideo = video as HTMLVideoElement & { setSinkId?: (id: string) => Promise<void> };
+  if (typeof anyVideo.setSinkId !== "function" || !sinkId) return;
+  try { await anyVideo.setSinkId(sinkId); } catch (err) { console.warn("[SteamWebRTC] setSinkId misslyckades:", err); }
+}
+
+function attachStreamToVideo(win: PopupWindow, rec: TileRecord, stream: MediaStream, isLocal: boolean, sinkId: string): void {
+  const video = rec.video;
+  if (isLocal) { video.muted = true; video.defaultMuted = true; } else { video.defaultMuted = false; video.muted = rec.video.muted && rec.mutedBadge.style.display !== "none"; }
+  video.autoplay = true; video.playsInline = true;
+  if (video.srcObject !== stream) video.srcObject = stream;
+  const tryPlay = () => { void video.play().catch(() => undefined); };
+  tryPlay();
+  if (!isLocal) void applySinkId(video, sinkId);
+  video.onloadedmetadata = () => { tryPlay(); if (stream.getVideoTracks().length > 0) rec.placeholder.style.display = "none"; };
+  if (video.readyState >= 1 && stream.getVideoTracks().length > 0) rec.placeholder.style.display = "none";
+  for (const t of stream.getVideoTracks()) {
+    t.onunmute = () => { rec.placeholder.style.display = "none"; tryPlay(); };
+    t.onmute = () => { rec.placeholder.style.display = "flex"; };
+    t.onended = () => { rec.placeholder.style.display = "flex"; };
+  }
+  if (isLocal && rec.kind === "camera" && stream.getVideoTracks().length > 0) {
+    win.setTimeout(() => {
+      if (video.videoWidth === 0 && stream.getVideoTracks().some((t) => t.readyState === "live")) {
+        const notice = (video.closest("[data-sw-root]") as HTMLElement | null)?.querySelector("[data-sw-notice]") as HTMLDivElement | null;
+        if (notice) { notice.textContent = "Kameran levererar ingen bild. Prova att byta kamera i inställningarna."; notice.style.display = "block"; }
+      }
+    }, 1500);
+  }
+}
+
+function layoutTiles(rt: OverlayRuntime): void {
+  const all = Array.from(rt.tiles.values());
+  const grid = rt.handle.videoGrid;
+  for (const t of all) t.tile.style.display = "block";
+
+  if (rt.spotlightId && rt.tiles.has(rt.spotlightId)) {
+    const spotlight = rt.tiles.get(rt.spotlightId)!;
+    const others = all.filter((t) => t.id !== rt.spotlightId);
+    setStyles(grid, { display: "grid", gridTemplateColumns: others.length > 0 ? "minmax(0,3fr) minmax(180px,1fr)" : "1fr", gap: "8px", alignItems: "stretch", position: "relative" });
+    grid.replaceChildren();
+    const stage = el(grid.ownerDocument, "div");
+    setStyles(stage, { position: "relative", minWidth: "0", minHeight: "260px" });
+    setStyles(spotlight.tile, { position: "relative", width: "100%", height: "100%", minHeight: "260px", aspectRatio: "16 / 9", border: "1px solid #2a475e" });
+    stage.appendChild(spotlight.tile); grid.appendChild(stage);
+    if (others.length > 0) {
+      const strip = el(grid.ownerDocument, "div");
+      setStyles(strip, { display: "grid", gridTemplateColumns: "1fr", gap: "8px", overflow: "auto", maxHeight: "70vh", alignContent: "start" });
+      for (const t of others) { setStyles(t.tile, { position: "relative", width: "100%", minHeight: "110px", aspectRatio: "16 / 9", border: "1px solid #2a475e" }); strip.appendChild(t.tile); }
+      grid.appendChild(strip);
+    }
+    return;
+  }
+
+  grid.replaceChildren();
+  for (const t of all) grid.appendChild(t.tile);
+  const count = all.length;
+  if (count <= 1) {
+    setStyles(grid, { display: "block", position: "relative", gap: "0" });
+    for (const t of all) setStyles(t.tile, { position: "relative", width: "100%", minHeight: "260px", aspectRatio: "16 / 9", border: "1px solid #2a475e" });
+    return;
+  }
+  if (count === 2) {
+    const localCam = all.find((t) => t.peerId === "local" && t.kind === "camera");
+    const others = all.filter((t) => t !== localCam);
+    const main = others[0] || all[0];
+    const pip = localCam && main !== localCam ? localCam : (all.find((t) => t !== main) || null);
+    setStyles(grid, { display: "block", position: "relative", gap: "0" });
+    grid.replaceChildren();
+    setStyles(main.tile, { position: "relative", width: "100%", minHeight: "260px", aspectRatio: "16 / 9", zIndex: "1", border: "1px solid #2a475e" });
+    grid.appendChild(main.tile);
+    if (pip) { setStyles(pip.tile, { position: "absolute", right: "10px", bottom: "10px", width: "160px", minHeight: "0", aspectRatio: "4 / 3", zIndex: "5", border: "1px solid #66c0f4" }); grid.appendChild(pip.tile); }
+    return;
+  }
+  setStyles(grid, { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "8px", position: "relative" });
+  for (const t of all) setStyles(t.tile, { position: "relative", width: "100%", minHeight: "140px", aspectRatio: "16 / 9", zIndex: "1", border: "1px solid #2a475e" });
+}
+
+function makeDraggable(win: PopupWindow, root: HTMLDivElement, handle: HTMLElement, isFullscreen: () => boolean): void {
+  let dragging = false; let offsetX = 0; let offsetY = 0;
+  const onMove = (e: MouseEvent) => {
+    if (!dragging || isFullscreen()) return;
+    const maxLeft = Math.max(0, win.innerWidth - root.offsetWidth);
+    const maxTop = Math.max(0, win.innerHeight - root.offsetHeight);
+    root.style.left = `${Math.min(maxLeft, Math.max(0, e.clientX - offsetX))}px`;
+    root.style.top = `${Math.min(maxTop, Math.max(0, e.clientY - offsetY))}px`;
+    root.style.right = "auto"; root.style.bottom = "auto";
+  };
+  const onUp = () => { dragging = false; win.removeEventListener("mousemove", onMove); win.removeEventListener("mouseup", onUp); };
+  handle.addEventListener("mousedown", (e: MouseEvent) => {
+    if (isFullscreen() || (e.target as HTMLElement).closest("button,input,select")) return;
+    dragging = true; const rect = root.getBoundingClientRect(); offsetX = e.clientX - rect.left; offsetY = e.clientY - rect.top;
+    win.addEventListener("mousemove", onMove); win.addEventListener("mouseup", onUp);
+  });
+}
+
+function buildOverlay(doc: Document, roomId: string): { handle: OverlayHandle; hangupBtn: HTMLButtonElement; inviteBtn: HTMLButtonElement; roomBadge: HTMLButtonElement; timerEl: HTMLDivElement; header: HTMLDivElement; controls: HTMLDivElement; } {
+  const root = el(doc, "div"); root.id = "steam-webrtc-overlay"; root.setAttribute("data-sw-root", "1");
+  setStyles(root, { position: "fixed", right: "20px", bottom: "20px", width: "min(920px, calc(100vw - 40px))", maxHeight: "calc(100vh - 40px)", backgroundColor: "#171a21", border: "1px solid #2a475e", borderRadius: "6px", boxShadow: "0 12px 32px rgba(0,0,0,0.7)", zIndex: "2147483000", color: "#c7d5e0", fontFamily: '"Motiva Sans", Arial, sans-serif', overflow: "hidden", display: "flex", flexDirection: "column", boxSizing: "border-box" });
+  const header = el(doc, "div");
+  setStyles(header, { display: "flex", justifyContent: "space-between", alignItems: "center", padding: "8px 12px", backgroundColor: "#1b2838", borderBottom: "1px solid #2a475e", cursor: "move", userSelect: "none", gap: "8px", transition: "opacity 0.25s ease", flexShrink: "0" });
+  const titleWrap = el(doc, "div"); setStyles(titleWrap, { display: "flex", alignItems: "center", gap: "8px", minWidth: "0", flexWrap: "wrap" });
+  const title = el(doc, "div"); title.textContent = "Steam WebRTC"; setStyles(title, { fontSize: "13px", fontWeight: "700", color: "#dce6ee", whiteSpace: "nowrap" });
+  const roomBadge = makeButton(doc, `Rum: ${roomId}`, "rgba(102,192,244,0.08)");
+  setStyles(roomBadge, { fontSize: "10px", color: "#66c0f4", padding: "2px 8px", border: "1px solid #2a475e", borderRadius: "3px", backgroundColor: "rgba(102,192,244,0.08)" });
+  roomBadge.title = "Klicka för att kopiera rumskod";
+  const timerEl = el(doc, "div"); timerEl.textContent = "00:00";
+  setStyles(timerEl, { fontSize: "11px", color: "#8f98a0", fontVariantNumeric: "tabular-nums", minWidth: "40px" });
+  titleWrap.append(title, roomBadge, timerEl);
+  const headerActions = el(doc, "div"); setStyles(headerActions, { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" });
+  const inviteBtn = makeButton(doc, "Bjud in", "#2a475e"); inviteBtn.style.border = "1px solid #3d6c8f";
+  const fullscreenBtn = makeButton(doc, "Fullskärm", "#2a475e"); fullscreenBtn.style.border = "1px solid #3d6c8f";
+  const hangupBtn = makeButton(doc, "Lägg på", "#a33b3b"); hangupBtn.style.border = "1px solid #c94f4f"; hangupBtn.style.fontWeight = "700"; hangupBtn.style.padding = "6px 12px";
+  headerActions.append(inviteBtn, fullscreenBtn, hangupBtn); header.append(titleWrap, headerActions);
+  const body = el(doc, "div"); setStyles(body, { padding: "10px", display: "flex", flexDirection: "column", gap: "8px", overflow: "hidden", flex: "1 1 auto", minHeight: "0" });
+  const statusEl = el(doc, "div"); setStyles(statusEl, { fontSize: "12px", color: "#66c0f4", minHeight: "16px", flexShrink: "0" }); statusEl.textContent = "Initierar...";
+  const noticeEl = el(doc, "div"); noticeEl.setAttribute("data-sw-notice", "1"); setStyles(noticeEl, { display: "none", fontSize: "11px", color: "#f0c674", backgroundColor: "rgba(240,198,116,0.08)", border: "1px solid rgba(240,198,116,0.3)", padding: "6px 8px", borderRadius: "3px", flexShrink: "0" });
+  const videoGrid = el(doc, "div"); setStyles(videoGrid, { position: "relative", width: "100%", minHeight: "0", backgroundColor: "#0e141b", borderRadius: "4px", flex: "1 1 auto", overflow: "hidden" });
+  const controls = el(doc, "div"); setStyles(controls, { display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "flex-end", transition: "opacity 0.25s ease", flexShrink: "0" });
+  const muteBtn = makeButton(doc, "Mikrofon: PÅ", "#2a475e");
+  const cameraBtn = makeButton(doc, "Kamera: PÅ", "#2a475e");
+  const screenBtn = makeButton(doc, "Dela skärm", "#2a475e");
+  const micSel = makeSelect(doc, "Mikrofon"); const camSel = makeSelect(doc, "Kamera"); const speakerSel = makeSelect(doc, "Högtalare");
+  controls.append(muteBtn, cameraBtn, screenBtn, micSel.wrap, camSel.wrap, speakerSel.wrap);
+  body.append(statusEl, noticeEl, videoGrid, controls); root.append(header, body);
+  return { handle: { root, statusEl, videoGrid, muteBtn, cameraBtn, screenBtn, fullscreenBtn, micSelect: micSel.select, camSelect: camSel.select, speakerSelect: speakerSel.select, noticeEl, destroy: () => root.remove() }, hangupBtn, inviteBtn, roomBadge, timerEl, header, controls };
+}
+
+function addMenuButton(doc: Document, menu: HTMLDivElement, label: string, onClick: () => void): HTMLButtonElement {
+  const b = makeButton(doc, label, "#2a475e"); b.style.textAlign = "left"; b.style.width = "100%";
+  b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); onClick(); menu.style.display = "none"; };
+  menu.appendChild(b); return b;
+}
+
+function ensureMiniChat(rt: OverlayRuntime, doc: Document): { wrap: HTMLDivElement; title: HTMLDivElement; input: HTMLInputElement; target: string } {
+  if (rt.miniChat) return rt.miniChat;
+  const wrap = el(doc, "div"); setStyles(wrap, { display: "none", flexDirection: "column", gap: "6px", padding: "8px", borderTop: "1px solid #2a475e", backgroundColor: "#141a21" });
+  const row = el(doc, "div"); setStyles(row, { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px" });
+  const title = el(doc, "div"); title.textContent = "Chatta"; setStyles(title, { fontSize: "11px", color: "#c7d5e0", fontWeight: "600" });
+  const close = makeButton(doc, "Stäng", "#3a3f46"); close.onclick = () => { wrap.style.display = "none"; }; row.append(title, close);
+  const inputRow = el(doc, "div"); setStyles(inputRow, { display: "flex", gap: "6px", alignItems: "center" });
+  const input = el(doc, "input"); input.type = "text"; input.placeholder = "Skriv ett meddelande...";
+  setStyles(input, { flex: "1 1 auto", minWidth: "0", backgroundColor: "#1b2838", color: "#c7d5e0", border: "1px solid #3d6c8f", borderRadius: "3px", padding: "6px 8px", fontSize: "12px", fontFamily: '"Motiva Sans", Arial, sans-serif' });
+  const send = makeButton(doc, "Skicka", "#2a475e"); inputRow.append(input, send);
+  const status = el(doc, "div"); setStyles(status, { fontSize: "10px", color: "#8f98a0", minHeight: "12px" });
+  const doSend = async () => {
+    const target = rt.miniChat?.target || ""; const msg = input.value.trim(); if (!target || !msg) return;
+    send.disabled = true; status.textContent = `Skickar till ${target}...`;
+    const ok = await sendDirectSteamMessage(target, msg); send.disabled = false;
+    if (ok) { input.value = ""; status.textContent = `Skickat till ${target}.`; } else { status.textContent = `Kunde inte skicka till ${target}. Öppna chatten manuellt och försök igen.`; }
+  };
+  send.onclick = (e) => { e.preventDefault(); e.stopPropagation(); void doSend(); };
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); void doSend(); } });
+  wrap.append(row, inputRow, status); rt.handle.root.appendChild(wrap);
+  rt.miniChat = { wrap, title, input, target: "" }; return rt.miniChat;
+}
+function openMiniChat(rt: OverlayRuntime, targetName: string): void {
+  const mc = ensureMiniChat(rt, rt.win.document); mc.target = targetName; mc.title.textContent = `Chatta med ${targetName}`; mc.wrap.style.display = "flex"; mc.input.focus();
+}
+
+function closeAllMenus(rt: OverlayRuntime): void { for (const t of rt.tiles.values()) t.menu.style.display = "none"; }
+
+function addVolumeControl(doc: Document, menu: HTMLDivElement, rec: TileRecord): HTMLDivElement {
+  const wrap = el(doc, "div"); setStyles(wrap, { display: "flex", flexDirection: "column", gap: "2px", padding: "4px 2px" });
+  const row = el(doc, "div"); setStyles(row, { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" });
+  const lab = el(doc, "span"); lab.textContent = "Volym"; setStyles(lab, { fontSize: "10px", color: "#8f98a0" });
+  const val = el(doc, "span"); val.textContent = `${Math.round(rec.video.volume * 100)}%`; setStyles(val, { fontSize: "10px", color: "#c7d5e0" });
+  row.append(lab, val);
+  const slider = el(doc, "input"); slider.type = "range"; slider.min = "0"; slider.max = "100"; slider.value = String(Math.round((rec.video.muted ? 0 : rec.video.volume) * 100));
+  setStyles(slider, { width: "100%" });
+  slider.oninput = () => { const v = Math.max(0, Math.min(100, Number(slider.value))) / 100; rec.video.volume = v; if (v > 0 && rec.video.muted && rec.mutedBadge.style.display === "none") rec.video.muted = false; val.textContent = `${Math.round(v * 100)}%`; };
+  slider.onclick = (e) => e.stopPropagation();
+  wrap.append(row, slider); menu.appendChild(wrap); return wrap;
+}
+
+function setupTileMenu(rt: OverlayRuntime, rec: TileRecord): void {
+  const doc = rt.win.document; const menu = rec.menu; menu.replaceChildren();
+  const label = el(doc, "div"); label.textContent = rec.kind === "screen" ? `${rec.displayName}` : rec.displayName;
+  setStyles(label, { fontSize: "10px", color: "#8f98a0", padding: "2px 2px 4px 2px", borderBottom: "1px solid #2a475e", marginBottom: "2px" }); menu.appendChild(label);
+  addMenuButton(doc, menu, rt.spotlightId === rec.id ? "Visa i rutnät" : "Visa stort", () => { rt.spotlightId = rt.spotlightId === rec.id ? null : rec.id; layoutTiles(rt); setupTileMenu(rt, rec); });
+  if (rec.peerId !== "local") {
+    addMenuButton(doc, menu, rec.video.muted ? "Slå på ljud" : "Tysta", () => {
+      const muted = !rec.video.muted;
+      for (const t of rt.tiles.values()) { if (t.peerId !== rec.peerId) continue; t.video.muted = muted; t.mutedBadge.style.display = muted ? "block" : "none"; }
+    });
+    addVolumeControl(doc, menu, rec);
+    addMenuButton(doc, menu, "Chatta", () => openMiniChat(rt, rec.displayName.replace(/ \(skärm\)$/, "")));
+  }
+  rec.tile.onclick = (e) => {
+    const target = e.target as HTMLElement; if (target.closest("button,select,input")) return;
+    const wasOpen = menu.style.display === "flex"; closeAllMenus(rt); menu.style.display = wasOpen ? "none" : "flex"; e.stopPropagation();
+  };
+}
+
+function classifyQuality(rttMs: number | null, lossPct: number | null): { bars: number; color: string; text: string } {
+  if (rttMs == null && lossPct == null) return { bars: 1, color: "#8f98a0", text: "Ingen data" };
+  const rtt = rttMs ?? 9999; const loss = lossPct ?? 0;
+  if (rtt < 120 && loss < 1) return { bars: 4, color: "#7ed957", text: "Bra" };
+  if (rtt < 250 && loss < 5) return { bars: 3, color: "#b7d957", text: "OK" };
+  if (rtt < 500 && loss < 15) return { bars: 2, color: "#f0c674", text: "Svag" };
+  return { bars: 1, color: "#e06c75", text: "Dålig" };
+}
+
+async function pollStatsOnce(rt: OverlayRuntime, state: CallState): Promise<void> {
+  const doc = rt.win.document;
+  const localCam = rt.tiles.get(tileId("local", "camera"));
+  if (localCam) setSignalBadge(doc, localCam.signalBadge, 4, "#7ed957", state.screenStream ? "Lokal (skärmdelning aktiv)" : "Lokal");
+  const localScreen = rt.tiles.get(tileId("local", "screen"));
+  if (localScreen) setSignalBadge(doc, localScreen.signalBadge, 4, "#7ed957", "Din skärm");
+  for (const [peerId, p] of state.participants.entries()) {
+    const pc = getPrimaryPeerConnectionForParticipant(p);
+    let rttMs: number | null = null; let lossPct: number | null = null; let bytes = 0; let packetsLost = 0; let packetsReceived = 0;
+    if (pc) {
+      try {
+        const stats = await pc.getStats();
+        stats.forEach((report) => {
+          const r = report as RTCStats & Record<string, unknown>;
+          if (r.type === "candidate-pair" && (r.state === "succeeded" || r.nominated === true) && typeof r.currentRoundTripTime === "number") rttMs = Math.round((r.currentRoundTripTime as number) * 1000);
+          if (r.type === "remote-inbound-rtp" && typeof r.roundTripTime === "number" && rttMs == null) rttMs = Math.round((r.roundTripTime as number) * 1000);
+          if (r.type === "inbound-rtp" && (r.kind === "video" || r.kind === "audio")) {
+            if (typeof r.bytesReceived === "number") bytes += r.bytesReceived as number;
+            if (typeof r.packetsLost === "number") packetsLost += Math.max(0, r.packetsLost as number);
+            if (typeof r.packetsReceived === "number") packetsReceived += Math.max(0, r.packetsReceived as number);
+          }
+        });
+        if (packetsLost + packetsReceived > 0) lossPct = (packetsLost / (packetsLost + packetsReceived)) * 100;
+        const q = classifyQuality(rttMs, lossPct);
+        const details = `${q.text}${rttMs != null ? ` · ${rttMs} ms` : ""}${lossPct != null ? ` · förlust ${lossPct.toFixed(1)}%` : ""}${bytes > 0 ? ` · ${(bytes / 1024 / 1024).toFixed(1)} MB` : ""}`;
+        const cam = rt.tiles.get(tileId(peerId, "camera")); if (cam) setSignalBadge(doc, cam.signalBadge, q.bars, q.color, details);
+        const scr = rt.tiles.get(tileId(peerId, "screen")); if (scr) setSignalBadge(doc, scr.signalBadge, q.bars, q.color, details);
+        continue;
+      } catch { /* ignore */ }
+    }
+    const cam = rt.tiles.get(tileId(peerId, "camera")); if (cam) setSignalBadge(doc, cam.signalBadge, 1, "#8f98a0", "Ingen anslutningsdata");
+    const scr = rt.tiles.get(tileId(peerId, "screen")); if (scr) setSignalBadge(doc, scr.signalBadge, 1, "#8f98a0", "Ingen anslutningsdata");
+  }
+}
+
+function startStatsPolling(rt: OverlayRuntime, getState: () => CallState | null): void {
+  stopStatsPolling(rt);
+  const tick = () => { const s = getState(); if (s) void pollStatsOnce(rt, s); };
+  tick(); rt.statsTimer = rt.win.setInterval(tick, 3000);
+}
+function stopStatsPolling(rt: OverlayRuntime): void { if (rt.statsTimer != null) { rt.win.clearInterval(rt.statsTimer); rt.statsTimer = null; } }
+
+function formatDuration(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const m = Math.floor(total / 60); const s = total % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+function startCallTimer(rt: OverlayRuntime, timerEl: HTMLDivElement): void {
+  rt.callStartedAt = Date.now();
+  const tick = () => { timerEl.textContent = formatDuration(Date.now() - rt.callStartedAt); };
+  tick();
+  rt.callTimer = rt.win.setInterval(tick, 1000);
+}
+function stopCallTimer(rt: OverlayRuntime): void { if (rt.callTimer != null) { rt.win.clearInterval(rt.callTimer); rt.callTimer = null; } }
+
+async function copyText(win: PopupWindow, text: string): Promise<boolean> {
+  try { await win.navigator.clipboard.writeText(text); return true; } catch { /* ignore */ }
+  try {
+    const doc = win.document; const ta = doc.createElement("textarea"); ta.value = text; ta.style.position = "fixed"; ta.style.left = "-9999px";
+    (doc.body || doc.documentElement).appendChild(ta); ta.focus(); ta.select(); const ok = doc.execCommand("copy"); ta.remove(); return ok;
+  } catch { return false; }
+}
+
+function isTextEntryTarget(target: EventTarget | null, doc: Document): boolean {
+  const node = (target as HTMLElement | null) || (doc.activeElement as HTMLElement | null);
+  if (!node) return false;
+  const tag = (node.tagName || "").toLowerCase();
+  if (tag === "input" || tag === "textarea" || tag === "select") return true;
+  if ((node as HTMLElement).isContentEditable) return true;
+  return false;
+}
+
+function createAudioMeter(win: PopupWindow, stream: MediaStream): AudioMeter | null {
+  try {
+    const Ctx = (win as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext }).AudioContext
+      || (win as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctx) return null;
+    const ctx = new Ctx();
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 512; analyser.smoothingTimeConstant = 0.6;
+    const source = ctx.createMediaStreamSource(stream);
+    source.connect(analyser);
+    if (ctx.state === "suspended") void ctx.resume().catch(() => undefined);
+    return { ctx, analyser, source, data: new Uint8Array(new ArrayBuffer(analyser.fftSize)) as Uint8Array<ArrayBuffer> };
+  } catch { return null; }
+}
+
+function closeAudioMeter(meter: AudioMeter | null | undefined): void {
+  if (!meter) return;
+  try { meter.source.disconnect(); } catch { /* ignore */ }
+  try { meter.analyser.disconnect(); } catch { /* ignore */ }
+  try { if (meter.ctx.state !== "closed") void meter.ctx.close().catch(() => undefined); } catch { /* ignore */ }
+}
+
+function ensureAudioMeter(rt: OverlayRuntime, peerKey: string, stream: MediaStream | null): void {
+  const existing = rt.audioMeters.get(peerKey);
+  if (!stream || stream.getAudioTracks().length === 0) {
+    if (existing) { closeAudioMeter(existing); rt.audioMeters.delete(peerKey); }
+    return;
+  }
+  const trackIds = stream.getAudioTracks().map((t) => t.id).join(",");
+  const stamp = (existing as unknown as { __trackIds?: string } | undefined)?.__trackIds;
+  if (existing && stamp === trackIds) return;
+  if (existing) closeAudioMeter(existing);
+  const meter = createAudioMeter(rt.win, stream);
+  if (meter) { (meter as unknown as { __trackIds?: string }).__trackIds = trackIds; rt.audioMeters.set(peerKey, meter); }
+}
+
+function getMeterLevel(meter: AudioMeter): number {
+  meter.analyser.getByteTimeDomainData(meter.data);
+  let sum = 0;
+  for (let i = 0; i < meter.data.length; i++) { const v = (meter.data[i] - 128) / 128; sum += v * v; }
+  return Math.sqrt(sum / meter.data.length);
+}
+
+function updateActiveSpeaker(rt: OverlayRuntime): void {
+  let bestPeer: string | null = null;
+  let bestLevel = 0.02; // noise threshold
+  for (const [peerId, meter] of rt.audioMeters.entries()) {
+    const level = getMeterLevel(meter);
+    if (level > bestLevel) { bestLevel = level; bestPeer = peerId; }
+  }
+  rt.activeSpeakerPeerId = bestPeer;
+  for (const tile of rt.tiles.values()) {
+    if (tile.kind !== "camera") { tile.tile.style.boxShadow = "none"; continue; }
+    const speaking = tile.peerId === bestPeer;
+    tile.tile.style.boxShadow = speaking ? "0 0 0 2px #66c0f4, 0 0 14px rgba(102,192,244,0.55)" : "none";
+    if (speaking) tile.tile.style.borderColor = "#66c0f4";
+    else tile.tile.style.borderColor = "#2a475e";
+  }
+}
+
+function stopAllAudioMeters(rt: OverlayRuntime): void {
+  for (const meter of rt.audioMeters.values()) closeAudioMeter(meter);
+  rt.audioMeters.clear();
+}
+
+function setControlsVisible(rt: OverlayRuntime, visible: boolean, header: HTMLDivElement, controls: HTMLDivElement): void {
+  rt.controlsVisible = visible;
+  const v = visible ? "visible" : "hidden";
+  const o = visible ? "1" : "0";
+  for (const node of [header, controls]) { node.style.opacity = o; node.style.pointerEvents = visible ? "auto" : "none"; node.style.visibility = v; }
+  rt.handle.root.style.cursor = visible ? "" : "none";
+}
+
+function resetIdleTimer(rt: OverlayRuntime, header: HTMLDivElement, controls: HTMLDivElement): void {
+  if (rt.idleTimer != null) { rt.win.clearTimeout(rt.idleTimer); rt.idleTimer = null; }
+  if (!rt.fullscreen) { setControlsVisible(rt, true, header, controls); return; }
+  setControlsVisible(rt, true, header, controls);
+  rt.idleTimer = rt.win.setTimeout(() => {
+    if (rt.fullscreen) setControlsVisible(rt, false, header, controls);
+  }, 2500);
+}
+
+function getFriendsForInvite(win: PopupWindow): string[] {
+  const names = new Set<string>();
+  const docs: Document[] = [win.document];
+  try {
+    const g = window as unknown as { g_PopupManager?: unknown; g_PopupManagerManager?: unknown };
+    for (const pm of [g.g_PopupManager, g.g_PopupManagerManager]) {
+      const m = pm as Record<string, unknown> | null;
+      const getExisting = m?.GetExistingPopups;
+      if (typeof getExisting === "function") {
+        const arr = (getExisting as () => unknown[]).call(m);
+        if (Array.isArray(arr)) {
+          for (const p of arr) {
+            const pr = p as Record<string, unknown> | null;
+            const w = (pr?.m_popup || pr?.window || pr) as PopupWindow | null;
+            if (w?.document) docs.push(w.document);
+          }
+        }
+      }
+    }
+  } catch { /* ignore */ }
+  const selectors = [
+    ".personanameandstatus_playerName",
+    "[class*='personanameandstatus_playerName']",
+    "[class*='friend'] [class*='personaName']",
+    "[data-persona-name]",
+  ];
+  for (const doc of docs) {
+    for (const sel of selectors) {
+      let nodes: Element[] = [];
+      try { nodes = Array.from(doc.querySelectorAll(sel)); } catch { continue; }
+      for (const node of nodes) {
+        const eln = node as HTMLElement;
+        const text = (eln.textContent || eln.getAttribute("data-persona-name") || "").trim();
+        if (!text || text.length < 2 || text.length > 40) continue;
+        if (/^(steam|online|offline|away|busy|in-game|videosamtal)$/i.test(text)) continue;
+        if (eln.closest("[class*='currentUser'], .currentuser_avatar, .AvatarAndUser")) continue;
+        names.add(text);
+      }
+    }
+  }
+  return Array.from(names).sort((a, b) => a.localeCompare(b, "sv"));
+}
+
+function closeInvitePopover(rt: OverlayRuntime): void {
+  if (rt.invitePopover) { rt.invitePopover.remove(); rt.invitePopover = null; }
+}
+
+function openInvitePopover(rt: OverlayRuntime, anchor: HTMLElement, roomId: string): void {
+  if (rt.invitePopover) { closeInvitePopover(rt); return; }
+  const doc = rt.win.document;
+  const pop = el(doc, "div");
+  setStyles(pop, { position: "absolute", top: "44px", right: "12px", width: "min(340px, calc(100vw - 60px))", maxHeight: "360px", overflow: "hidden", display: "flex", flexDirection: "column", gap: "6px", padding: "8px", backgroundColor: "#1b2838", border: "1px solid #3d6c8f", borderRadius: "4px", boxShadow: "0 10px 24px rgba(0,0,0,0.6)", zIndex: "50" });
+  const title = el(doc, "div"); title.textContent = "Bjud in vän / webblänk"; setStyles(title, { fontSize: "12px", color: "#dce6ee", fontWeight: "700" });
+
+  const urlRow = el(doc, "div"); setStyles(urlRow, { display: "flex", gap: "6px", alignItems: "center" });
+  const urlInput = el(doc, "input"); urlInput.type = "text"; urlInput.value = getWebClientBaseUrl(rt.win);
+  urlInput.placeholder = DEFAULT_WEB_CLIENT_BASE_URL;
+  setStyles(urlInput, { flex: "1 1 auto", minWidth: "0", boxSizing: "border-box", backgroundColor: "#101822", color: "#c7d5e0", border: "1px solid #3d6c8f", borderRadius: "3px", padding: "6px 8px", fontSize: "11px" });
+  const saveUrlBtn = makeButton(doc, "Spara", "#3a3f46"); saveUrlBtn.style.padding = "5px 8px";
+  urlRow.append(urlInput, saveUrlBtn);
+
+  const actions = el(doc, "div"); setStyles(actions, { display: "flex", gap: "6px", flexWrap: "wrap" });
+  const copyBtn = makeButton(doc, "Kopiera rumskod", "#3a3f46");
+  const copyLinkBtn = makeButton(doc, "Kopiera webblänk", "#2a475e"); copyLinkBtn.style.border = "1px solid #3d6c8f";
+  actions.append(copyBtn, copyLinkBtn);
+
+  const search = el(doc, "input"); search.type = "text"; search.placeholder = "Sök vän...";
+  setStyles(search, { width: "100%", boxSizing: "border-box", backgroundColor: "#101822", color: "#c7d5e0", border: "1px solid #3d6c8f", borderRadius: "3px", padding: "6px 8px", fontSize: "12px" });
+  const list = el(doc, "div"); setStyles(list, { overflowY: "auto", display: "flex", flexDirection: "column", gap: "4px", minHeight: "40px", maxHeight: "170px", paddingRight: "2px" });
+  const status = el(doc, "div"); setStyles(status, { fontSize: "10px", color: "#8f98a0", minHeight: "12px", whiteSpace: "pre-wrap" });
+
+  saveUrlBtn.onclick = (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const saved = setWebClientBaseUrl(rt.win, urlInput.value);
+    urlInput.value = saved;
+    status.style.color = "#8f98a0";
+    status.textContent = "Webblänk sparad.";
+  };
+  copyBtn.onclick = async (e) => { e.preventDefault(); e.stopPropagation(); const ok = await copyText(rt.win, roomId); status.textContent = ok ? `Rumskod kopierad: ${roomId}` : "Kunde inte kopiera rumskod."; status.style.color = ok ? "#8f98a0" : "#e06c75"; };
+  copyLinkBtn.onclick = async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const base = setWebClientBaseUrl(rt.win, urlInput.value);
+    urlInput.value = base;
+    const url = new URL(base); url.searchParams.set("room", roomId);
+    const ok = await copyText(rt.win, url.toString());
+    status.style.color = ok ? "#8f98a0" : "#e06c75";
+    status.textContent = ok ? `Webblänk kopierad:
+${url.toString()}` : "Kunde inte kopiera webblänk.";
+  };
+
+  const render = (filter: string) => {
+    list.replaceChildren();
+    const names = getFriendsForInvite(rt.win).filter((n) => n.toLowerCase().includes(filter.toLowerCase()));
+    if (names.length === 0) {
+      const empty = el(doc, "div"); empty.textContent = "Inga vänner hittades. Öppna vänlistan eller använd Kopiera rumskod."; setStyles(empty, { fontSize: "11px", color: "#8f98a0", padding: "6px 2px" }); list.appendChild(empty); return;
+    }
+    for (const name of names) {
+      const row = el(doc, "div"); setStyles(row, { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", padding: "4px 2px", borderBottom: "1px solid rgba(255,255,255,0.05)" });
+      const label = el(doc, "div"); label.textContent = name; setStyles(label, { fontSize: "12px", color: "#dce6ee", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+      const invite = makeButton(doc, rt.invitedFriends.has(name) ? "Bjud igen" : "Bjud in", "#2a475e"); invite.style.padding = "4px 8px";
+      invite.onclick = async (e) => {
+        e.preventDefault(); e.stopPropagation(); invite.disabled = true; status.style.color = "#8f98a0"; status.textContent = `Skickar inbjudan till ${name}...`;
+        const ok = await sendInviteToFriend(name, roomId);
+        invite.disabled = false;
+        if (ok) { rt.invitedFriends.add(name); invite.textContent = "Bjud igen"; status.style.color = "#7ed957"; status.textContent = `Inbjudan skickad till ${name}.`; }
+        else { status.style.color = "#e06c75"; status.textContent = `Kunde inte skicka till ${name}. Öppna chatten med vännen och försök igen.`; }
+      };
+      row.append(label, invite); list.appendChild(row);
+    }
+  };
+  search.oninput = () => render(search.value);
+  render("");
+  pop.append(title, urlRow, actions, search, list, status);
+  (anchor.closest("[data-sw-root]") as HTMLElement || rt.handle.root).appendChild(pop);
+  rt.invitePopover = pop;
+  rt.win.setTimeout(() => search.focus(), 0);
+}
+
+export async function openCallOverlay(
+  win: PopupWindow,
+  roomId: string,
+  options?: { mode?: "host-or-join" | "join" }
+): Promise<void> {
+  const mode = options?.mode ?? "host-or-join";
+  const ctx = getWinContext(win);
+  const doc = win.document;
+  const existing = doc.getElementById("steam-webrtc-overlay");
+  // If stale background state exists but no visible overlay, force-reset before starting.
+  if ((ctx.callState || ctx.overlayCleanup) && !existing) {
+    try { if (ctx.callState) hangupCall(ctx.callState); } catch { /* ignore */ }
+    ctx.callState = null;
+    try { ctx.overlayCleanup?.(); } catch { /* ignore */ }
+    ctx.overlayCleanup = null;
+  }
+  if (ctx.callState || ctx.overlayCleanup || existing) {
+    return;
+  }
+  setAllVideosamtalButtonsEnabled(false);
+
+  const { handle, hangupBtn, inviteBtn, roomBadge, timerEl, header, controls } = buildOverlay(doc, roomId);
+  (doc.body || doc.documentElement).appendChild(handle.root);
+
+  const localDisplayName = getLocalSteamDisplayName(win);
+  const rt: OverlayRuntime = {
+    handle, win, roomId, tiles: new Map(), spotlightId: null, fullscreen: false, statsTimer: null, callTimer: null, callStartedAt: Date.now(),
+    menuCloser: null, miniChat: null, localDisplayName, selectedSpeakerId: "", audioMeters: new Map(), activeSpeakerPeerId: null,
+    idleTimer: null, controlsVisible: true, keyHandler: null, fsHandler: null, webkitFsHandler: null, invitePopover: null, invitedFriends: new Set(),
+  };
+
+  rt.menuCloser = (e: MouseEvent) => { const target = e.target as HTMLElement | null; if (!target || target.closest("[data-tile-id]") || target.closest("button,input,select")) return; closeAllMenus(rt); };
+  doc.addEventListener("click", rt.menuCloser, true);
+
+  const localCam = createTile(doc, tileId("local", "camera"), "local", "camera", `${localDisplayName} (du)`);
+  rt.tiles.set(localCam.id, localCam);
+  setupTileMenu(rt, localCam);
+  layoutTiles(rt);
+  makeDraggable(win, handle.root, header, () => rt.fullscreen);
+
+  roomBadge.onclick = async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    const ok = await copyText(win, roomId);
+    const prev = roomBadge.textContent;
+    roomBadge.textContent = ok ? "Kopierad!" : "Kunde inte kopiera";
+    roomBadge.style.color = ok ? "#7ed957" : "#e06c75";
+    win.setTimeout(() => { roomBadge.textContent = prev || `Rum: ${roomId}`; roomBadge.style.color = "#66c0f4"; }, 1200);
+  };
+
+  const getFsElement = (): Element | null => {
+    const anyDoc = doc as Document & { fullscreenElement?: Element | null; webkitFullscreenElement?: Element | null };
+    return anyDoc.fullscreenElement || anyDoc.webkitFullscreenElement || null;
+  };
+  const applyWindowedStyles = () => {
+    setStyles(handle.root, { position: "fixed", left: "", top: "", right: "20px", bottom: "20px", inset: "", width: "min(920px, calc(100vw - 40px))", height: "", maxHeight: "calc(100vh - 40px)", borderRadius: "6px", zIndex: "2147483000" });
+  };
+  const applyFullscreenStyles = (on: boolean) => {
+    rt.fullscreen = on;
+    if (on) {
+      setStyles(handle.root, { position: "fixed", inset: "0", left: "0", top: "0", right: "0", bottom: "0", width: "100vw", height: "100vh", maxHeight: "100vh", borderRadius: "0", zIndex: "999999" });
+      handle.fullscreenBtn.textContent = "Avsluta fullskärm";
+    } else {
+      applyWindowedStyles();
+      handle.fullscreenBtn.textContent = "Fullskärm";
+    }
+    layoutTiles(rt);
+    resetIdleTimer(rt, header, controls);
+  };
+  const requestFs = async () => {
+    const rootAny = handle.root as HTMLDivElement & { requestFullscreen?: () => Promise<void>; webkitRequestFullscreen?: () => void };
+    try {
+      if (rootAny.requestFullscreen) await rootAny.requestFullscreen();
+      else if (rootAny.webkitRequestFullscreen) rootAny.webkitRequestFullscreen();
+    } catch { /* ignore - CSS fallback still applies */ }
+  };
+  const exitFs = async () => {
+    const anyDoc = doc as Document & { exitFullscreen?: () => Promise<void>; webkitExitFullscreen?: () => void };
+    try {
+      if (anyDoc.exitFullscreen) await anyDoc.exitFullscreen();
+      else if (anyDoc.webkitExitFullscreen) anyDoc.webkitExitFullscreen();
+    } catch { /* ignore */ }
+  };
+  const syncFullscreenState = () => {
+    const fsEl = getFsElement();
+    const on = !!fsEl && fsEl === handle.root;
+    if (rt.fullscreen !== on) applyFullscreenStyles(on);
+    else if (!on) { // ensure label/styles restored on ESC
+      rt.fullscreen = false; applyWindowedStyles(); handle.fullscreenBtn.textContent = "Fullskärm"; setControlsVisible(rt, true, header, controls); if (rt.idleTimer != null) { win.clearTimeout(rt.idleTimer); rt.idleTimer = null; } handle.root.style.cursor = ""; layoutTiles(rt); }
+  };
+  rt.fsHandler = () => syncFullscreenState();
+  rt.webkitFsHandler = () => syncFullscreenState();
+  doc.addEventListener("fullscreenchange", rt.fsHandler);
+  doc.addEventListener("webkitfullscreenchange", rt.webkitFsHandler as EventListener);
+
+  handle.fullscreenBtn.onclick = async () => {
+    const fsEl = getFsElement();
+    if (rt.fullscreen || (fsEl && fsEl === handle.root)) {
+      applyFullscreenStyles(false);
+      await exitFs();
+      // ensure restored even if browser didn't fire event
+      applyFullscreenStyles(false);
+      if (rt.idleTimer != null) { win.clearTimeout(rt.idleTimer); rt.idleTimer = null; }
+      setControlsVisible(rt, true, header, controls); handle.root.style.cursor = "";
+      return;
+    }
+    applyFullscreenStyles(true);
+    await requestFs();
+  };
+
+  const onActivity = () => { resetIdleTimer(rt, header, controls); };
+  handle.root.addEventListener("mousemove", onActivity);
+  handle.root.addEventListener("mousedown", onActivity);
+  handle.root.addEventListener("keydown", onActivity);
+
+  inviteBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); openInvitePopover(rt, handle.root, roomId); };
+
+  let currentState: CallState | null = null;
+  const getCurrentState = () => currentState;
+  startStatsPolling(rt, getCurrentState);
+  startCallTimer(rt, timerEl);
+
+  const applySpeakerToAll = async () => {
+    if (!rt.selectedSpeakerId) return;
+    for (const t of rt.tiles.values()) {
+      if (t.peerId === "local") continue;
+      await applySinkId(t.video, rt.selectedSpeakerId);
+    }
+  };
+
+  const cleanupOverlayUi = () => {
+    try { stopStatsPolling(rt); } catch { /* ignore */ }
+    try { stopCallTimer(rt); } catch { /* ignore */ }
+    if (rt.idleTimer != null) { win.clearTimeout(rt.idleTimer); rt.idleTimer = null; }
+    if (rt.fsHandler) doc.removeEventListener("fullscreenchange", rt.fsHandler);
+    if (rt.webkitFsHandler) doc.removeEventListener("webkitfullscreenchange", rt.webkitFsHandler as EventListener);
+    if (rt.menuCloser) doc.removeEventListener("click", rt.menuCloser, true);
+    if (rt.keyHandler) doc.removeEventListener("keydown", rt.keyHandler, true);
+    handle.root.removeEventListener("mousemove", onActivity);
+    handle.root.removeEventListener("mousedown", onActivity);
+    handle.root.removeEventListener("keydown", onActivity);
+    closeInvitePopover(rt);
+    stopAllAudioMeters(rt);
+    for (const t of rt.tiles.values()) { try { t.video.pause(); } catch { /* ignore */ } try { t.video.srcObject = null; } catch { /* ignore */ } }
+    rt.tiles.clear();
+    const anyDoc = doc as Document & { fullscreenElement?: Element | null; webkitFullscreenElement?: Element | null; exitFullscreen?: () => Promise<void>; webkitExitFullscreen?: () => void };
+    const fsEl = anyDoc.fullscreenElement || anyDoc.webkitFullscreenElement;
+    if (fsEl && fsEl === handle.root) { try { void anyDoc.exitFullscreen?.(); } catch { /* ignore */ } try { anyDoc.webkitExitFullscreen?.(); } catch { /* ignore */ } }
+    try { handle.root.style.cursor = ""; } catch { /* ignore */ }
+    ctx.overlayCleanup = null;
+    try { handle.destroy(); } catch { /* ignore */ }
+    setAllVideosamtalButtonsEnabled(true);
+  };
+  ctx.overlayCleanup = cleanupOverlayUi;
+
+  const closeCallUi = () => { ctx.callState = null; cleanupOverlayUi(); };
+  hangupBtn.onclick = () => { try { if (currentState) hangupCall(currentState); } finally { closeCallUi(); } };
+
+  const removeRemoteTilesForPeer = (peerId: string) => {
+    for (const kind of ["camera", "screen"] as TileKind[]) {
+      const id = tileId(peerId, kind); const rec = rt.tiles.get(id); if (!rec) continue;
+      try { rec.video.pause(); } catch { /* ignore */ } try { rec.video.srcObject = null; } catch { /* ignore */ } rec.tile.remove(); rt.tiles.delete(id); if (rt.spotlightId === id) rt.spotlightId = null;
+    }
+  };
+  const ensureRemoteTile = (peerId: string, kind: TileKind, displayName: string): TileRecord => {
+    const id = tileId(peerId, kind); const existingTile = rt.tiles.get(id);
+    const name = displayName + (kind === "screen" ? " (skärm)" : "");
+    if (existingTile) { existingTile.displayName = name; existingTile.nameBadge.textContent = name; return existingTile; }
+    const rec = createTile(doc, id, peerId, kind, name);
+    rec.placeholder.textContent = kind === "screen" ? "Väntar på skärm..." : "Väntar på video...";
+    setupTileMenu(rt, rec);
+    rt.tiles.set(id, rec); layoutTiles(rt); return rec;
+  };
+
+  const knownRemotePeers = new Set<string>();
+  const markPeerSeen = (peerId: string) => {
+    if (!peerId || knownRemotePeers.has(peerId)) return false;
+    knownRemotePeers.add(peerId); return true;
+  };
+  const markPeerLeft = (peerId: string) => { knownRemotePeers.delete(peerId); };
+
+  try {
+    currentState = await joinRoom({
+      roomId, win, displayName: localDisplayName, mode,
+      onStateCreated: (state) => { currentState = state; ctx.callState = state; },
+      onEvent: (ev) => {
+        if (ev.type === "status") {
+          handle.statusEl.textContent = ev.message; handle.statusEl.style.color = ev.isError ? "#e06c75" : "#66c0f4";
+        } else if (ev.type === "media-note") {
+          handle.noticeEl.style.display = "block"; handle.noticeEl.textContent = ev.message;
+        } else if (ev.type === "local-stream") {
+          const rec = rt.tiles.get(tileId("local", "camera")); if (rec) attachStreamToVideo(win, rec, ev.stream, true, rt.selectedSpeakerId);
+          ensureAudioMeter(rt, "local", ev.stream);
+        } else if (ev.type === "local-screen") {
+          const id = tileId("local", "screen"); const existingTile = rt.tiles.get(id);
+          if (ev.stream) {
+            const rec = existingTile || createTile(doc, id, "local", "screen", `${localDisplayName} (din skärm)`);
+            if (!existingTile) { setupTileMenu(rt, rec); rt.tiles.set(id, rec); }
+            attachStreamToVideo(win, rec, ev.stream, true, rt.selectedSpeakerId); rt.spotlightId = rec.id; layoutTiles(rt);
+            handle.screenBtn.textContent = "Sluta dela skärm"; handle.screenBtn.style.backgroundColor = "#6b4f1d";
+          } else {
+            if (existingTile) { try { existingTile.video.pause(); } catch { /* ignore */ } try { existingTile.video.srcObject = null; } catch { /* ignore */ } existingTile.tile.remove(); rt.tiles.delete(id); if (rt.spotlightId === id) rt.spotlightId = null; layoutTiles(rt); }
+            handle.screenBtn.textContent = "Dela skärm"; handle.screenBtn.style.backgroundColor = "#2a475e";
+          }
+        } else if (ev.type === "remote-stream") {
+          const state = currentState; const p = state?.participants.get(ev.peerId);
+          const displayName = p?.displayName || `Användare ${ev.peerId.slice(0, 4)}`;
+          if (ev.kind === "screen") {
+            const id = tileId(ev.peerId, "screen"); const existingTile = rt.tiles.get(id);
+            if (ev.stream) { const rec = ensureRemoteTile(ev.peerId, "screen", displayName); attachStreamToVideo(win, rec, ev.stream, false, rt.selectedSpeakerId); rt.spotlightId = rec.id; layoutTiles(rt); }
+            else if (existingTile) { try { existingTile.video.pause(); } catch { /* ignore */ } try { existingTile.video.srcObject = null; } catch { /* ignore */ } existingTile.tile.remove(); rt.tiles.delete(id); if (rt.spotlightId === id) rt.spotlightId = null; layoutTiles(rt); }
+            return;
+          }
+          const rec = ensureRemoteTile(ev.peerId, "camera", displayName);
+          if (ev.stream) { attachStreamToVideo(win, rec, ev.stream, false, rt.selectedSpeakerId); ensureAudioMeter(rt, ev.peerId, ev.stream); }
+          else { ensureAudioMeter(rt, ev.peerId, null); }
+          if (markPeerSeen(ev.peerId)) playCallChime(win, "join");
+        } else if (ev.type === "remote-left") {
+          if (knownRemotePeers.has(ev.peerId)) playCallChime(win, "leave");
+          markPeerLeft(ev.peerId);
+          ensureAudioMeter(rt, ev.peerId, null);
+          removeRemoteTilesForPeer(ev.peerId); layoutTiles(rt);
+        } else if (ev.type === "participants-changed") {
+          const state = currentState;
+          if (state) {
+            for (const [peerId, p] of state.participants.entries()) {
+              for (const kind of ["camera", "screen"] as TileKind[]) {
+                const rec = rt.tiles.get(tileId(peerId, kind)); if (rec) { rec.displayName = p.displayName + (kind === "screen" ? " (skärm)" : ""); rec.nameBadge.textContent = rec.displayName; }
+              }
+            }
+          }
+          layoutTiles(rt);
+        } else if (ev.type === "closed") {
+          closeCallUi();
+        }
+      },
+    });
+
+    // Make local meter available once local stream exists
+    if (currentState?.localStream) ensureAudioMeter(rt, "local", currentState.localStream);
+
+    // Active speaker poll
+    const speakerTimer = win.setInterval(() => updateActiveSpeaker(rt), 250);
+    const oldCleanup = ctx.overlayCleanup;
+    ctx.overlayCleanup = () => { win.clearInterval(speakerTimer); oldCleanup?.(); };
+
+    handle.muteBtn.onclick = () => {
+      if (!currentState?.localStream) return;
+      const tracks = currentState.localStream.getAudioTracks(); if (tracks.length === 0) return;
+      const enabled = !tracks[0].enabled; for (const t of tracks) t.enabled = enabled;
+      handle.muteBtn.textContent = enabled ? "Mikrofon: PÅ" : "Mikrofon: AV"; handle.muteBtn.style.backgroundColor = enabled ? "#2a475e" : "#6b4f1d";
+    };
+    handle.cameraBtn.onclick = () => {
+      if (!currentState?.localStream) return;
+      const tracks = currentState.localStream.getVideoTracks(); if (tracks.length === 0) return;
+      const enabled = !tracks[0].enabled; for (const t of tracks) t.enabled = enabled;
+      handle.cameraBtn.textContent = enabled ? "Kamera: PÅ" : "Kamera: AV"; handle.cameraBtn.style.backgroundColor = enabled ? "#2a475e" : "#6b4f1d";
+      const localRec = rt.tiles.get(tileId("local", "camera")); if (localRec) localRec.placeholder.style.display = enabled ? "none" : "flex";
+    };
+
+    handle.screenBtn.onclick = async () => {
+      if (!currentState) return; handle.screenBtn.disabled = true;
+      try {
+        if (currentState.screenStream) {
+          await stopScreenShare(currentState);
+        } else {
+          await startScreenShare(currentState, win);
+        }
+      } catch (err) {
+        console.error("[SteamWebRTC] Skärmdelning misslyckades:", err);
+        const e = err as { name?: string; message?: string } | null;
+        const name = e?.name || "Error";
+        const message = e?.message || String(err);
+        handle.statusEl.textContent = `Skärmdelning misslyckades: ${name}: ${message}`;
+        handle.statusEl.style.color = "#e06c75";
+        handle.noticeEl.style.display = "block";
+        handle.noticeEl.textContent = `Skärmdelning: ${name}: ${message}`;
+      } finally { handle.screenBtn.disabled = false; }
+    };
+
+    const refreshDevices = async () => {
+      const { mics, cams, speakers } = await enumerateMediaDevices(win);
+      const fill = (sel: HTMLSelectElement, list: MediaDeviceInfo[], empty: string) => {
+        const prev = sel.value; sel.replaceChildren();
+        if (list.length === 0) { const o = doc.createElement("option"); o.value = ""; o.textContent = empty; sel.appendChild(o); return; }
+        for (const d of list) { const o = doc.createElement("option"); o.value = d.deviceId; o.textContent = d.label || `${d.kind} (${d.deviceId.slice(0, 6)})`; sel.appendChild(o); }
+        if (prev && list.some((d) => d.deviceId === prev)) sel.value = prev;
+      };
+      fill(handle.micSelect, mics, "Ingen mikrofon hittades");
+      fill(handle.camSelect, cams, "Ingen kamera hittades");
+      fill(handle.speakerSelect, speakers, speakers.length === 0 ? "Systemstandard / stöds ej" : "Standardhögtalare");
+      if (!rt.selectedSpeakerId && handle.speakerSelect.value) rt.selectedSpeakerId = handle.speakerSelect.value;
+    };
+    await refreshDevices();
+    const navMedia = (win.navigator as Navigator & { mediaDevices?: { addEventListener?: (t: string, cb: () => void) => void } }).mediaDevices;
+    navMedia?.addEventListener?.("devicechange", () => { void refreshDevices(); });
+
+    handle.micSelect.onchange = async () => {
+      if (!currentState || !handle.micSelect.value) return;
+      try { await replaceAudioTrackByDevice(currentState, handle.micSelect.value, win); handle.statusEl.textContent = `Mikrofon bytt (${handle.micSelect.selectedOptions[0]?.textContent || "ok"}).`; handle.statusEl.style.color = "#66c0f4"; if (currentState.localStream) ensureAudioMeter(rt, "local", currentState.localStream); }
+      catch (err) { const e = err as { name?: string; message?: string } | null; handle.statusEl.textContent = `Kunde inte byta mikrofon: ${e?.name || "Error"}: ${e?.message || String(err)}`; handle.statusEl.style.color = "#e06c75"; }
+    };
+    handle.camSelect.onchange = async () => {
+      if (!currentState || !handle.camSelect.value) return;
+      try {
+        await replaceVideoTrackByDevice(currentState, handle.camSelect.value, win);
+        const localRec = rt.tiles.get(tileId("local", "camera")); if (localRec && currentState.localStream) attachStreamToVideo(win, localRec, currentState.localStream, true, rt.selectedSpeakerId);
+        handle.statusEl.textContent = `Kamera bytt (${handle.camSelect.selectedOptions[0]?.textContent || "ok"}).`; handle.statusEl.style.color = "#66c0f4";
+      } catch (err) { const e = err as { name?: string; message?: string } | null; handle.statusEl.textContent = `Kunde inte byta kamera: ${e?.name || "Error"}: ${e?.message || String(err)}`; handle.statusEl.style.color = "#e06c75"; }
+    };
+    handle.speakerSelect.onchange = async () => {
+      rt.selectedSpeakerId = handle.speakerSelect.value;
+      await applySpeakerToAll();
+      handle.statusEl.textContent = rt.selectedSpeakerId ? `Högtalare bytt (${handle.speakerSelect.selectedOptions[0]?.textContent || "ok"}).` : "Högtalare: systemstandard.";
+      handle.statusEl.style.color = "#66c0f4";
+    };
+
+    rt.keyHandler = (e: KeyboardEvent) => {
+      if (!ctx.callState && !ctx.overlayCleanup) return;
+      if (e.defaultPrevented) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isTextEntryTarget(e.target, doc)) return;
+      const key = e.key.toLowerCase();
+      if (key === "m") { e.preventDefault(); handle.muteBtn.click(); }
+      else if (key === "v") { e.preventDefault(); handle.cameraBtn.click(); }
+      else if (key === "f") { e.preventDefault(); handle.fullscreenBtn.click(); }
+    };
+    doc.addEventListener("keydown", rt.keyHandler, true);
+
+  } catch (err) {
+    console.error("[SteamWebRTC] Kunde inte starta samtal:", err);
+    const e = err as { name?: string; message?: string } | null;
+    const msg = e?.message || String(err);
+    // If we failed to join (dead room), clean up and propagate so caller can mark invite ended.
+    try { if (currentState) hangupCall(currentState); } catch { /* ignore */ }
+    ctx.callState = null;
+    cleanupOverlayUi();
+    if (mode === "join" || /avslutat|hittades inte|timeout/i.test(msg)) {
+      throw err instanceof Error ? err : new Error(msg);
+    }
+    // For host/start failures, show a minimal closed state message by recreating nothing; caller already has button.
+    throw err instanceof Error ? err : new Error(msg);
+  }
+}
+
+export function closeCallOverlay(win: PopupWindow): void {
+  const ctx = getWinContext(win);
+  try {
+    if (ctx.callState) { hangupCall(ctx.callState); ctx.callState = null; }
+  } finally {
+    if (ctx.overlayCleanup) { ctx.overlayCleanup(); }
+    else {
+      const existing = win.document.getElementById("steam-webrtc-overlay");
+      if (existing) existing.remove();
+      setAllVideosamtalButtonsEnabled(true);
+    }
+    ctx.overlayCleanup = null;
+    ctx.callState = null;
+    ctx.isJoining = false;
+  }
+}
