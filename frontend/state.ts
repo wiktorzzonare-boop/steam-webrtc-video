@@ -1,5 +1,7 @@
 import type { PopupWindow, WinContext } from "./types";
 
+export { DEFAULT_WEB_CLIENT_BASE_URL } from "./roomLogic";
+
 export function getWinContext(win: PopupWindow): WinContext {
   if (!win.__steamWebRTC) {
     win.__steamWebRTC = {

@@ -1,13 +1,18 @@
 {
   "scripts": {
     "dev": "./node_modules/.bin/starlight watch",
-    "build": "./node_modules/.bin/starlight pack",
+    "build": "./node_modules/.bin/starlight pack && bun scripts/sync-docs.ts",
+    "sync:docs": "bun scripts/sync-docs.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
     "prepare": "./node_modules/.bin/starlight lsp"
   },
   "devDependencies": {
+    "@steambrew/starlight": "^1.1.3",
+    "@types/bun": "^1.4.5",
     "@types/react": "19.1.1",
     "@types/react-dom": "19.1.1",
-    "@steambrew/starlight": "^1.1.3"
+    "typescript": "5.9.3"
   },
   "dependencies": {
     "peerjs": "^1.5.5"

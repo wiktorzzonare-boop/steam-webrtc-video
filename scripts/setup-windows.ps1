@@ -32,8 +32,8 @@ function Get-SteamPath {
     }
   }
   $fallbacks = @(
-    "$env:ProgramFiles(x86)\Steam",
-    "$env:ProgramFiles\Steam",
+    "${env:ProgramFiles(x86)}\Steam",
+    "${env:ProgramFiles}\Steam",
     "C:\Steam"
   )
   foreach ($f in $fallbacks) { if (Test-Path $f) { return $f } }

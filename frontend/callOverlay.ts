@@ -1,5 +1,6 @@
 import type { CallState, OverlayHandle, PopupWindow } from "./types";
 import { getWinContext } from "./state";
+import { computeGridLayout as computeGridLayoutPure } from "./roomLogic";
 import {
   enumerateMediaDevices,
   getPrimaryPeerConnectionForParticipant,
@@ -60,6 +61,9 @@ interface OverlayRuntime {
   webkitFsHandler: (() => void) | null;
   invitePopover: HTMLDivElement | null;
   invitedFriends: Set<string>;
+  gridObserver: ResizeObserver | null;
+  resizeHandler: (() => void) | null;
+  deviceChangeHandler: (() => void) | null;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K): HTMLElementTagNameMap[K] {
@@ -148,33 +152,87 @@ function createTile(doc: Document, id: TileId, peerId: string, kind: TileKind, n
 
 async function applySinkId(video: HTMLVideoElement, sinkId: string): Promise<void> {
   const anyVideo = video as HTMLVideoElement & { setSinkId?: (id: string) => Promise<void> };
-  if (typeof anyVideo.setSinkId !== "function" || !sinkId) return;
+  if (typeof anyVideo.setSinkId !== "function" || !sinkId || sinkId === "default") return;
   try { await anyVideo.setSinkId(sinkId); } catch (err) { console.warn("[SteamWebRTC] setSinkId misslyckades:", err); }
 }
 
 function attachStreamToVideo(win: PopupWindow, rec: TileRecord, stream: MediaStream, isLocal: boolean, sinkId: string): void {
   const video = rec.video;
-  if (isLocal) { video.muted = true; video.defaultMuted = true; } else { video.defaultMuted = false; video.muted = rec.video.muted && rec.mutedBadge.style.display !== "none"; }
+  if (isLocal) {
+    video.muted = true; video.defaultMuted = true; video.volume = 1;
+  } else {
+    video.defaultMuted = false;
+    // preserve explicit local-mute state, but default to audible for remote streams
+    video.muted = rec.mutedBadge.style.display === "block" ? true : false;
+    video.volume = Number.isFinite(video.volume) && video.volume > 0 ? video.volume : 1;
+  }
   video.autoplay = true; video.playsInline = true;
   if (video.srcObject !== stream) video.srcObject = stream;
-  const tryPlay = () => { void video.play().catch(() => undefined); };
+
+  const tryPlay = () => {
+    void video.play().catch(() => {
+      // Autoplay blocked (common for remote audio). Unlock on first user gesture.
+      const unlock = () => {
+        try {
+          const Ctx = (win as unknown as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext }).AudioContext
+            || (win as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          if (Ctx) {
+            const anyWin = win as unknown as { __swAudioCtx?: AudioContext };
+            if (!anyWin.__swAudioCtx || anyWin.__swAudioCtx.state === "closed") anyWin.__swAudioCtx = new Ctx();
+            void anyWin.__swAudioCtx.resume().catch((): void => undefined);
+          }
+        } catch { /* ignore */ }
+        try {
+          const root = video.closest("[data-sw-root]") as HTMLElement | null;
+          const videos = Array.from((root || win.document).querySelectorAll("video")) as HTMLVideoElement[];
+          for (const v of videos) { try { void v.play().catch((): void => undefined); } catch { /* ignore */ } }
+        } catch { /* ignore */ }
+        try { win.document.removeEventListener("pointerdown", unlock, true); } catch { /* ignore */ }
+        try { win.document.removeEventListener("keydown", unlock, true); } catch { /* ignore */ }
+      };
+      try { win.document.addEventListener("pointerdown", unlock, true); } catch { /* ignore */ }
+      try { win.document.addEventListener("keydown", unlock, true); } catch { /* ignore */ }
+    });
+  };
   tryPlay();
   if (!isLocal) void applySinkId(video, sinkId);
-  video.onloadedmetadata = () => { tryPlay(); if (stream.getVideoTracks().length > 0) rec.placeholder.style.display = "none"; };
-  if (video.readyState >= 1 && stream.getVideoTracks().length > 0) rec.placeholder.style.display = "none";
-  for (const t of stream.getVideoTracks()) {
+  video.onloadedmetadata = () => { tryPlay(); if (stream.getVideoTracks().length > 0 || stream.getAudioTracks().length > 0) rec.placeholder.style.display = "none"; };
+  if (video.readyState >= 1 && (stream.getVideoTracks().length > 0 || stream.getAudioTracks().length > 0)) rec.placeholder.style.display = "none";
+  for (const t of stream.getTracks()) {
     t.onunmute = () => { rec.placeholder.style.display = "none"; tryPlay(); };
-    t.onmute = () => { rec.placeholder.style.display = "flex"; };
-    t.onended = () => { rec.placeholder.style.display = "flex"; };
+    t.onmute = () => { if (stream.getVideoTracks().every(v => !v.enabled || v.muted) && stream.getAudioTracks().length === 0) rec.placeholder.style.display = "flex"; };
+    t.onended = () => { if (stream.getTracks().every(x => x.readyState === "ended")) rec.placeholder.style.display = "flex"; };
   }
   if (isLocal && rec.kind === "camera" && stream.getVideoTracks().length > 0) {
-    win.setTimeout(() => {
+    win.setTimeout(async () => {
       if (video.videoWidth === 0 && stream.getVideoTracks().some((t) => t.readyState === "live")) {
-        const notice = (video.closest("[data-sw-root]") as HTMLElement | null)?.querySelector("[data-sw-notice]") as HTMLDivElement | null;
-        if (notice) { notice.textContent = "Kameran levererar ingen bild. Prova att byta kamera i inställningarna."; notice.style.display = "block"; }
+        const autoWin = win as PopupWindow & { __swCamAutoSwitched?: boolean };
+        const root = video.closest("[data-sw-root]") as HTMLElement | null;
+        const notice = root?.querySelector("[data-sw-notice]") as HTMLDivElement | null;
+        const noticeText = notice?.querySelector("[data-sw-notice-text]") as HTMLDivElement | null;
+        const camSelect = root?.querySelectorAll("select")[1] as HTMLSelectElement | undefined;
+        if (camSelect && camSelect.options.length > 1 && !autoWin.__swCamAutoSwitched) {
+          const options = Array.from(camSelect.options).map((o) => o.value).filter(Boolean);
+          const cur = camSelect.value;
+          const idx = options.indexOf(cur);
+          const next = options.length > 0 ? options[(idx + 1) % options.length] : "";
+          if (next && next !== cur) {
+            autoWin.__swCamAutoSwitched = true;
+            if (notice) { notice.style.display = "flex"; if (noticeText) noticeText.textContent = "Kameran gav ingen bild. Byter automatiskt..."; }
+            camSelect.value = next;
+            camSelect.dispatchEvent(new Event("change"));
+            return;
+          }
+        }
+        if (notice) { notice.style.display = "flex"; if (noticeText) noticeText.textContent = "Kameran levererar ingen bild. Prova att byta kamera i inställningarna."; }
       }
     }, 1500);
   }
+}
+
+function computeGridLayout(count: number, width: number, height: number): { columns: number; rows: number } {
+  const layout = computeGridLayoutPure(count, width, height);
+  return { columns: layout.columns, rows: layout.rows };
 }
 
 function layoutTiles(rt: OverlayRuntime): void {
@@ -185,15 +243,15 @@ function layoutTiles(rt: OverlayRuntime): void {
   if (rt.spotlightId && rt.tiles.has(rt.spotlightId)) {
     const spotlight = rt.tiles.get(rt.spotlightId)!;
     const others = all.filter((t) => t.id !== rt.spotlightId);
-    setStyles(grid, { display: "grid", gridTemplateColumns: others.length > 0 ? "minmax(0,3fr) minmax(180px,1fr)" : "1fr", gap: "8px", alignItems: "stretch", position: "relative" });
+    setStyles(grid, { display: "grid", gridTemplateColumns: others.length > 0 ? "minmax(0,3fr) minmax(180px,1fr)" : "1fr", gridTemplateRows: "minmax(0,1fr)", gap: "8px", alignItems: "stretch", position: "relative", height: "100%" });
     grid.replaceChildren();
     const stage = el(grid.ownerDocument, "div");
-    setStyles(stage, { position: "relative", minWidth: "0", minHeight: "260px" });
-    setStyles(spotlight.tile, { position: "relative", width: "100%", height: "100%", minHeight: "260px", aspectRatio: "16 / 9", border: "1px solid #2a475e" });
+    setStyles(stage, { position: "relative", minWidth: "0", minHeight: "0", height: "100%" });
+    setStyles(spotlight.tile, { position: "relative", width: "100%", height: "100%", minHeight: "0", aspectRatio: "auto", border: "1px solid #2a475e" });
     stage.appendChild(spotlight.tile); grid.appendChild(stage);
     if (others.length > 0) {
       const strip = el(grid.ownerDocument, "div");
-      setStyles(strip, { display: "grid", gridTemplateColumns: "1fr", gap: "8px", overflow: "auto", maxHeight: "70vh", alignContent: "start" });
+      setStyles(strip, { display: "grid", gridTemplateColumns: "1fr", gap: "8px", overflow: "auto", maxHeight: "100%", alignContent: "start", minHeight: "0" });
       for (const t of others) { setStyles(t.tile, { position: "relative", width: "100%", minHeight: "110px", aspectRatio: "16 / 9", border: "1px solid #2a475e" }); strip.appendChild(t.tile); }
       grid.appendChild(strip);
     }
@@ -202,26 +260,15 @@ function layoutTiles(rt: OverlayRuntime): void {
 
   grid.replaceChildren();
   for (const t of all) grid.appendChild(t.tile);
-  const count = all.length;
-  if (count <= 1) {
-    setStyles(grid, { display: "block", position: "relative", gap: "0" });
-    for (const t of all) setStyles(t.tile, { position: "relative", width: "100%", minHeight: "260px", aspectRatio: "16 / 9", border: "1px solid #2a475e" });
-    return;
+  const rect = grid.getBoundingClientRect();
+  const { columns, rows } = computeGridLayout(all.length || 1, rect.width || 640, rect.height || 360);
+  setStyles(grid, { display: "grid", gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`, gap: "8px", position: "relative", height: "100%", alignItems: "stretch" });
+  for (const t of all) {
+    const cam = t.peerId === "local" && t.kind === "camera";
+    setStyles(t.tile, { position: "relative", width: "100%", height: "100%", minHeight: "0", aspectRatio: "auto", border: "1px solid #2a475e" });
+    t.video.style.objectFit = t.kind === "screen" ? "contain" : "cover";
+    t.video.style.transform = cam ? "scaleX(-1)" : "none";
   }
-  if (count === 2) {
-    const localCam = all.find((t) => t.peerId === "local" && t.kind === "camera");
-    const others = all.filter((t) => t !== localCam);
-    const main = others[0] || all[0];
-    const pip = localCam && main !== localCam ? localCam : (all.find((t) => t !== main) || null);
-    setStyles(grid, { display: "block", position: "relative", gap: "0" });
-    grid.replaceChildren();
-    setStyles(main.tile, { position: "relative", width: "100%", minHeight: "260px", aspectRatio: "16 / 9", zIndex: "1", border: "1px solid #2a475e" });
-    grid.appendChild(main.tile);
-    if (pip) { setStyles(pip.tile, { position: "absolute", right: "10px", bottom: "10px", width: "160px", minHeight: "0", aspectRatio: "4 / 3", zIndex: "5", border: "1px solid #66c0f4" }); grid.appendChild(pip.tile); }
-    return;
-  }
-  setStyles(grid, { display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))", gap: "8px", position: "relative" });
-  for (const t of all) setStyles(t.tile, { position: "relative", width: "100%", minHeight: "140px", aspectRatio: "16 / 9", zIndex: "1", border: "1px solid #2a475e" });
 }
 
 function makeDraggable(win: PopupWindow, root: HTMLDivElement, handle: HTMLElement, isFullscreen: () => boolean): void {
@@ -262,7 +309,13 @@ function buildOverlay(doc: Document, roomId: string): { handle: OverlayHandle; h
   headerActions.append(inviteBtn, fullscreenBtn, hangupBtn); header.append(titleWrap, headerActions);
   const body = el(doc, "div"); setStyles(body, { padding: "10px", display: "flex", flexDirection: "column", gap: "8px", overflow: "hidden", flex: "1 1 auto", minHeight: "0" });
   const statusEl = el(doc, "div"); setStyles(statusEl, { fontSize: "12px", color: "#66c0f4", minHeight: "16px", flexShrink: "0" }); statusEl.textContent = "Initierar...";
-  const noticeEl = el(doc, "div"); noticeEl.setAttribute("data-sw-notice", "1"); setStyles(noticeEl, { display: "none", fontSize: "11px", color: "#f0c674", backgroundColor: "rgba(240,198,116,0.08)", border: "1px solid rgba(240,198,116,0.3)", padding: "6px 8px", borderRadius: "3px", flexShrink: "0" });
+  const noticeEl = el(doc, "div"); noticeEl.setAttribute("data-sw-notice", "1");
+  setStyles(noticeEl, { display: "none", fontSize: "11px", color: "#f0c674", backgroundColor: "rgba(240,198,116,0.08)", border: "1px solid rgba(240,198,116,0.3)", padding: "6px 8px", borderRadius: "3px", flexShrink: "0", alignItems: "center", justifyContent: "space-between", gap: "8px" });
+  const noticeText = el(doc, "div"); noticeText.setAttribute("data-sw-notice-text","1"); noticeText.style.flex = "1 1 auto"; noticeText.style.whiteSpace = "pre-wrap"; noticeEl.appendChild(noticeText);
+  const noticeClose = el(doc, "button"); noticeClose.type = "button"; noticeClose.textContent = "×"; noticeClose.title = "Dölj";
+  setStyles(noticeClose, { background: "none", border: "none", color: "#f0c674", fontSize: "16px", cursor: "pointer", lineHeight: "1", padding: "0 2px", flex: "0 0 auto" });
+  noticeClose.onclick = (e) => { e.preventDefault(); e.stopPropagation(); noticeEl.style.display = "none"; noticeText.textContent = ""; };
+  noticeEl.appendChild(noticeClose);
   const videoGrid = el(doc, "div"); setStyles(videoGrid, { position: "relative", width: "100%", minHeight: "0", backgroundColor: "#0e141b", borderRadius: "4px", flex: "1 1 auto", overflow: "hidden" });
   const controls = el(doc, "div"); setStyles(controls, { display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "flex-end", transition: "opacity 0.25s ease", flexShrink: "0" });
   const muteBtn = makeButton(doc, "Mikrofon: PÅ", "#2a475e");
@@ -431,7 +484,7 @@ function createAudioMeter(win: PopupWindow, stream: MediaStream): AudioMeter | n
     analyser.fftSize = 512; analyser.smoothingTimeConstant = 0.6;
     const source = ctx.createMediaStreamSource(stream);
     source.connect(analyser);
-    if (ctx.state === "suspended") void ctx.resume().catch(() => undefined);
+    if (ctx.state === "suspended") void ctx.resume().catch((): void => undefined);
     return { ctx, analyser, source, data: new Uint8Array(new ArrayBuffer(analyser.fftSize)) as Uint8Array<ArrayBuffer> };
   } catch { return null; }
 }
@@ -440,7 +493,7 @@ function closeAudioMeter(meter: AudioMeter | null | undefined): void {
   if (!meter) return;
   try { meter.source.disconnect(); } catch { /* ignore */ }
   try { meter.analyser.disconnect(); } catch { /* ignore */ }
-  try { if (meter.ctx.state !== "closed") void meter.ctx.close().catch(() => undefined); } catch { /* ignore */ }
+  try { if (meter.ctx.state !== "closed") void meter.ctx.close().catch((): void => undefined); } catch { /* ignore */ }
 }
 
 function ensureAudioMeter(rt: OverlayRuntime, peerKey: string, stream: MediaStream | null): void {
@@ -643,13 +696,19 @@ export async function openCallOverlay(
   setAllVideosamtalButtonsEnabled(false);
 
   const { handle, hangupBtn, inviteBtn, roomBadge, timerEl, header, controls } = buildOverlay(doc, roomId);
+  const noticeText = handle.noticeEl.querySelector("[data-sw-notice-text]") as HTMLDivElement | null;
+  const setNotice = (msg: string | null) => {
+    const text = (msg || "").trim();
+    if (noticeText) noticeText.textContent = text;
+    handle.noticeEl.style.display = text ? "flex" : "none";
+  };
   (doc.body || doc.documentElement).appendChild(handle.root);
 
   const localDisplayName = getLocalSteamDisplayName(win);
   const rt: OverlayRuntime = {
     handle, win, roomId, tiles: new Map(), spotlightId: null, fullscreen: false, statsTimer: null, callTimer: null, callStartedAt: Date.now(),
     menuCloser: null, miniChat: null, localDisplayName, selectedSpeakerId: "", audioMeters: new Map(), activeSpeakerPeerId: null,
-    idleTimer: null, controlsVisible: true, keyHandler: null, fsHandler: null, webkitFsHandler: null, invitePopover: null, invitedFriends: new Set(),
+    idleTimer: null, controlsVisible: true, keyHandler: null, fsHandler: null, webkitFsHandler: null, invitePopover: null, invitedFriends: new Set(), gridObserver: null, resizeHandler: null, deviceChangeHandler: null,
   };
 
   rt.menuCloser = (e: MouseEvent) => { const target = e.target as HTMLElement | null; if (!target || target.closest("[data-tile-id]") || target.closest("button,input,select")) return; closeAllMenus(rt); };
@@ -734,6 +793,17 @@ export async function openCallOverlay(
   handle.root.addEventListener("mousemove", onActivity);
   handle.root.addEventListener("mousedown", onActivity);
   handle.root.addEventListener("keydown", onActivity);
+  handle.root.addEventListener("touchstart", onActivity, { passive: true });
+
+  try {
+    const RO = (win as unknown as { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
+    if (RO) {
+      rt.gridObserver = new RO(() => { try { layoutTiles(rt); } catch { /* ignore */ } });
+      rt.gridObserver.observe(handle.videoGrid);
+    }
+  } catch { /* ignore */ }
+  rt.resizeHandler = () => { try { layoutTiles(rt); } catch { /* ignore */ } };
+  win.addEventListener("resize", rt.resizeHandler);
 
   inviteBtn.onclick = (e) => { e.preventDefault(); e.stopPropagation(); openInvitePopover(rt, handle.root, roomId); };
 
@@ -761,6 +831,13 @@ export async function openCallOverlay(
     handle.root.removeEventListener("mousemove", onActivity);
     handle.root.removeEventListener("mousedown", onActivity);
     handle.root.removeEventListener("keydown", onActivity);
+    try { rt.gridObserver?.disconnect(); } catch { /* ignore */ }
+    rt.gridObserver = null;
+    if (rt.resizeHandler) { try { win.removeEventListener("resize", rt.resizeHandler); } catch { /* ignore */ } rt.resizeHandler = null; }
+    if (rt.deviceChangeHandler) {
+      try { (win.navigator as Navigator & { mediaDevices?: MediaDevices }).mediaDevices?.removeEventListener?.("devicechange", rt.deviceChangeHandler); } catch { /* ignore */ }
+      rt.deviceChangeHandler = null;
+    }
     closeInvitePopover(rt);
     stopAllAudioMeters(rt);
     for (const t of rt.tiles.values()) { try { t.video.pause(); } catch { /* ignore */ } try { t.video.srcObject = null; } catch { /* ignore */ } }
@@ -808,8 +885,11 @@ export async function openCallOverlay(
       onEvent: (ev) => {
         if (ev.type === "status") {
           handle.statusEl.textContent = ev.message; handle.statusEl.style.color = ev.isError ? "#e06c75" : "#66c0f4";
+          const countNow = 1 + (currentState?.participants.size || 0);
+          if (!ev.isError && !ev.message.includes("Väntar på")) { /* keep message */ }
+          if (!ev.isError && (ev.message.includes("Ansluten") || ev.message.includes("I rum"))) { handle.statusEl.textContent = countNow > 1 ? `Ansluten (${countNow} deltagare)` : ev.message; }
         } else if (ev.type === "media-note") {
-          handle.noticeEl.style.display = "block"; handle.noticeEl.textContent = ev.message;
+          setNotice(ev.message);
         } else if (ev.type === "local-stream") {
           const rec = rt.tiles.get(tileId("local", "camera")); if (rec) attachStreamToVideo(win, rec, ev.stream, true, rt.selectedSpeakerId);
           ensureAudioMeter(rt, "local", ev.stream);
@@ -842,6 +922,9 @@ export async function openCallOverlay(
           markPeerLeft(ev.peerId);
           ensureAudioMeter(rt, ev.peerId, null);
           removeRemoteTilesForPeer(ev.peerId); layoutTiles(rt);
+          const count2 = 1 + (currentState?.participants.size || 0);
+          handle.statusEl.textContent = count2 > 1 ? `Ansluten (${count2} deltagare)` : `I rum ${roomId}. Väntar på deltagare...`;
+          handle.statusEl.style.color = "#66c0f4";
         } else if (ev.type === "participants-changed") {
           const state = currentState;
           if (state) {
@@ -851,6 +934,9 @@ export async function openCallOverlay(
               }
             }
           }
+          const count = 1 + (state?.participants.size || 0);
+          handle.statusEl.textContent = count > 1 ? `Ansluten (${count} deltagare)` : `I rum ${roomId}. Väntar på deltagare...`;
+          handle.statusEl.style.color = "#66c0f4";
           layoutTiles(rt);
         } else if (ev.type === "closed") {
           closeCallUi();
@@ -866,18 +952,39 @@ export async function openCallOverlay(
     const oldCleanup = ctx.overlayCleanup;
     ctx.overlayCleanup = () => { win.clearInterval(speakerTimer); oldCleanup?.(); };
 
-    handle.muteBtn.onclick = () => {
-      if (!currentState?.localStream) return;
-      const tracks = currentState.localStream.getAudioTracks(); if (tracks.length === 0) return;
-      const enabled = !tracks[0].enabled; for (const t of tracks) t.enabled = enabled;
-      handle.muteBtn.textContent = enabled ? "Mikrofon: PÅ" : "Mikrofon: AV"; handle.muteBtn.style.backgroundColor = enabled ? "#2a475e" : "#6b4f1d";
+    handle.muteBtn.onclick = async () => {
+      if (!currentState) return;
+      try {
+        let tracks = currentState.localStream?.getAudioTracks() || [];
+        if (tracks.length === 0) {
+          await replaceAudioTrackByDevice(currentState, handle.micSelect.value || "", win);
+          tracks = currentState.localStream?.getAudioTracks() || [];
+        }
+        if (tracks.length === 0) { setNotice("Ingen mikrofon hittades."); return; }
+        const enabled = !tracks[0].enabled; for (const t of tracks) t.enabled = enabled;
+        handle.muteBtn.textContent = enabled ? "Mikrofon: PÅ" : "Mikrofon: AV"; handle.muteBtn.style.backgroundColor = enabled ? "#2a475e" : "#6b4f1d";
+        if (currentState.localStream) ensureAudioMeter(rt, "local", currentState.localStream);
+      } catch (err) {
+        const e = err as { name?: string; message?: string } | null;
+        setNotice(`Mikrofonfel: ${e?.name || "Error"}: ${e?.message || String(err)}`);
+      }
     };
-    handle.cameraBtn.onclick = () => {
-      if (!currentState?.localStream) return;
-      const tracks = currentState.localStream.getVideoTracks(); if (tracks.length === 0) return;
-      const enabled = !tracks[0].enabled; for (const t of tracks) t.enabled = enabled;
-      handle.cameraBtn.textContent = enabled ? "Kamera: PÅ" : "Kamera: AV"; handle.cameraBtn.style.backgroundColor = enabled ? "#2a475e" : "#6b4f1d";
-      const localRec = rt.tiles.get(tileId("local", "camera")); if (localRec) localRec.placeholder.style.display = enabled ? "none" : "flex";
+    handle.cameraBtn.onclick = async () => {
+      if (!currentState) return;
+      try {
+        let tracks = currentState.localStream?.getVideoTracks() || [];
+        if (tracks.length === 0) {
+          await replaceVideoTrackByDevice(currentState, handle.camSelect.value || "", win);
+          tracks = currentState.localStream?.getVideoTracks() || [];
+        }
+        if (tracks.length === 0) { setNotice("Ingen kamera hittades."); return; }
+        const enabled = !tracks[0].enabled; for (const t of tracks) t.enabled = enabled;
+        handle.cameraBtn.textContent = enabled ? "Kamera: PÅ" : "Kamera: AV"; handle.cameraBtn.style.backgroundColor = enabled ? "#2a475e" : "#6b4f1d";
+        const localRec = rt.tiles.get(tileId("local", "camera")); if (localRec) { localRec.placeholder.style.display = enabled ? "none" : "flex"; if (currentState.localStream) attachStreamToVideo(win, localRec, currentState.localStream, true, rt.selectedSpeakerId); }
+      } catch (err) {
+        const e = err as { name?: string; message?: string } | null;
+        setNotice(`Kamerafel: ${e?.name || "Error"}: ${e?.message || String(err)}`);
+      }
     };
 
     handle.screenBtn.onclick = async () => {
@@ -895,34 +1002,42 @@ export async function openCallOverlay(
         const message = e?.message || String(err);
         handle.statusEl.textContent = `Skärmdelning misslyckades: ${name}: ${message}`;
         handle.statusEl.style.color = "#e06c75";
-        handle.noticeEl.style.display = "block";
-        handle.noticeEl.textContent = `Skärmdelning: ${name}: ${message}`;
+        setNotice(`Skärmdelning: ${name}: ${message}`);
       } finally { handle.screenBtn.disabled = false; }
     };
 
     const refreshDevices = async () => {
       const { mics, cams, speakers } = await enumerateMediaDevices(win);
-      const fill = (sel: HTMLSelectElement, list: MediaDeviceInfo[], empty: string) => {
+      const fill = (sel: HTMLSelectElement, list: MediaDeviceInfo[], empty: string, withDefault: boolean) => {
         const prev = sel.value; sel.replaceChildren();
-        if (list.length === 0) { const o = doc.createElement("option"); o.value = ""; o.textContent = empty; sel.appendChild(o); return; }
-        for (const d of list) { const o = doc.createElement("option"); o.value = d.deviceId; o.textContent = d.label || `${d.kind} (${d.deviceId.slice(0, 6)})`; sel.appendChild(o); }
-        if (prev && list.some((d) => d.deviceId === prev)) sel.value = prev;
+        if (withDefault) { const d0 = doc.createElement("option"); d0.value = ""; d0.textContent = empty; sel.appendChild(d0); }
+        if (list.length === 0 && !withDefault) { const o = doc.createElement("option"); o.value = ""; o.textContent = empty; sel.appendChild(o); return; }
+        const seen = new Map<string, number>();
+        for (const d of list) {
+          const base = (d.label || "").trim() || (d.kind === "audioinput" ? "Mikrofon" : d.kind === "videoinput" ? "Kamera" : "Högtalare");
+          const n = (seen.get(base) || 0) + 1; seen.set(base, n);
+          const o = doc.createElement("option"); o.value = d.deviceId; o.textContent = n > 1 ? `${base} #${n}` : base; sel.appendChild(o);
+        }
+        if (prev && Array.from(sel.options).some((o) => o.value === prev)) sel.value = prev;
       };
-      fill(handle.micSelect, mics, "Ingen mikrofon hittades");
-      fill(handle.camSelect, cams, "Ingen kamera hittades");
-      fill(handle.speakerSelect, speakers, speakers.length === 0 ? "Systemstandard / stöds ej" : "Standardhögtalare");
+      fill(handle.micSelect, mics, "Standardmikrofon", true);
+      fill(handle.camSelect, cams, "Standardkamera", true);
+      const hasSink = typeof (win.HTMLMediaElement?.prototype as unknown as { setSinkId?: unknown })?.setSinkId === "function";
+      if (hasSink) fill(handle.speakerSelect, speakers, "Systemstandard", true);
+      else { handle.speakerSelect.replaceChildren(); const o = doc.createElement("option"); o.value = ""; o.textContent = "Systemstandard (stöds ej)"; handle.speakerSelect.appendChild(o); handle.speakerSelect.disabled = true; }
       if (!rt.selectedSpeakerId && handle.speakerSelect.value) rt.selectedSpeakerId = handle.speakerSelect.value;
     };
     await refreshDevices();
     const navMedia = (win.navigator as Navigator & { mediaDevices?: { addEventListener?: (t: string, cb: () => void) => void } }).mediaDevices;
-    navMedia?.addEventListener?.("devicechange", () => { void refreshDevices(); });
+    navMedia?.addEventListener?.("devicechange", rt.deviceChangeHandler = () => { void refreshDevices(); });
 
     handle.micSelect.onchange = async () => {
       if (!currentState || !handle.micSelect.value) return;
       try { await replaceAudioTrackByDevice(currentState, handle.micSelect.value, win); handle.statusEl.textContent = `Mikrofon bytt (${handle.micSelect.selectedOptions[0]?.textContent || "ok"}).`; handle.statusEl.style.color = "#66c0f4"; if (currentState.localStream) ensureAudioMeter(rt, "local", currentState.localStream); }
       catch (err) { const e = err as { name?: string; message?: string } | null; handle.statusEl.textContent = `Kunde inte byta mikrofon: ${e?.name || "Error"}: ${e?.message || String(err)}`; handle.statusEl.style.color = "#e06c75"; }
     };
-    handle.camSelect.onchange = async () => {
+    handle.camSelect.onchange = async (e?: Event) => {
+      if (e?.isTrusted) (win as PopupWindow & { __swCamAutoSwitched?: boolean }).__swCamAutoSwitched = false;
       if (!currentState || !handle.camSelect.value) return;
       try {
         await replaceVideoTrackByDevice(currentState, handle.camSelect.value, win);

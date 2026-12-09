@@ -1,0 +1,181 @@
+import { describe, expect, test } from "bun:test";
+import {
+  DEFAULT_WEB_CLIENT_BASE_URL,
+  INVITE_PREFIX,
+  PEER_ID_PREFIX,
+  buildInviteMessage,
+  computeGridLayout,
+  computeParticipantList,
+  createRoomId,
+  extractInviteRoomId,
+  getKnownPeerIdsPure,
+  isInviteExpired,
+  isValidRoomId,
+  normalizeWebClientBaseUrl,
+  shouldTakeOverCoordinatorPure,
+  type ParticipantLike,
+} from "../frontend/roomLogic";
+
+describe("cryptographic room IDs", () => {
+  test("createRoomId generates a valid 12-char hex id", () => {
+    const id = createRoomId();
+    expect(id.length).toBe(12);
+    expect(id).toMatch(/^[a-f0-9]{12}$/);
+    expect(isValidRoomId(id)).toBe(true);
+  });
+
+  test("createRoomId is deterministic for injected bytes and never repeats for random ones", () => {
+    const bytes = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x00, 0x7f]);
+    expect(createRoomId(bytes)).toBe("deadbeef007f");
+    const ids = new Set<string>();
+    for (let i = 0; i < 200; i++) ids.add(createRoomId());
+    expect(ids.size).toBe(200);
+  });
+
+  test("isValidRoomId accepts safe ids and rejects bad input", () => {
+    expect(isValidRoomId("abcdEFGH12_-")).toBe(true);
+    expect(isValidRoomId("a1b2c3d4e5f6")).toBe(true);
+    expect(isValidRoomId("short")).toBe(false);
+    expect(isValidRoomId("bad space")).toBe(false);
+    expect(isValidRoomId("a".repeat(33))).toBe(false);
+    expect(isValidRoomId("../etc/passwd")).toBe(false);
+  });
+});
+
+describe("invite messages and expiry", () => {
+  test("extractInviteRoomId parses invite text and room URLs", () => {
+    const message = buildInviteMessage("AbCd1234EfGh", DEFAULT_WEB_CLIENT_BASE_URL);
+    expect(message.startsWith(INVITE_PREFIX)).toBe(true);
+    expect(extractInviteRoomId(message)).toBe("AbCd1234EfGh");
+    expect(extractInviteRoomId("https://wiktorzzonare-boop.github.io/steam-webrtc-video/?room=room_ABC-123")).toBe("room_ABC-123");
+    expect(extractInviteRoomId("no invite here")).toBeNull();
+    expect(extractInviteRoomId(`${INVITE_PREFIX} (Rum: short)`)).toBeNull();
+  });
+
+  test("buildInviteMessage encodes the room and base URL", () => {
+    const msg = buildInviteMessage("AbCd1234EfGh", "https://example.com/base");
+    expect(msg).toContain("(Rum: AbCd1234EfGh)");
+    expect(msg).toContain("https://example.com/base?room=AbCd1234EfGh");
+    expect(msg).toContain(INVITE_PREFIX);
+  });
+
+  test("normalizeWebClientBaseUrl migrates legacy default and rejects bad values", () => {
+    expect(normalizeWebClientBaseUrl("https://wiktorzzonare.github.io/steam-webrtc-video/"))
+      .toBe(DEFAULT_WEB_CLIENT_BASE_URL);
+    expect(normalizeWebClientBaseUrl("https://wiktorzzonare.github.io/steam-webrtc-video"))
+      .toBe(DEFAULT_WEB_CLIENT_BASE_URL);
+    expect(normalizeWebClientBaseUrl("https://example.com/call")).toBe("https://example.com/call");
+    expect(normalizeWebClientBaseUrl("http://example.com/call")).toBe(DEFAULT_WEB_CLIENT_BASE_URL);
+    expect(normalizeWebClientBaseUrl("")).toBe(DEFAULT_WEB_CLIENT_BASE_URL);
+    expect(normalizeWebClientBaseUrl("not a url")).toBe(DEFAULT_WEB_CLIENT_BASE_URL);
+  });
+
+  test("isInviteExpired handles previous day, 15 minute threshold and unknown age", () => {
+    expect(isInviteExpired(null, false)).toBe(false);
+    expect(isInviteExpired(14 * 60 * 1000, false)).toBe(false);
+    expect(isInviteExpired(16 * 60 * 1000, false)).toBe(true);
+    expect(isInviteExpired(0, true)).toBe(true);
+    expect(isInviteExpired(60_000, false, 30_000)).toBe(true);
+  });
+});
+
+describe("participant list and coordinator election", () => {
+  test("computeParticipantList dedupes local and remote peers", () => {
+    const participants: ParticipantLike[] = [
+      { peerId: "peer-a", displayName: "Alice" },
+      { peerId: "peer-b" },
+      { peerId: "peer-a", displayName: "Alice Again" },
+    ];
+    const list = computeParticipantList("local", "Me", participants);
+    expect(list.map((p) => p.peerId)).toEqual(["local", "peer-a", "peer-b"]);
+    expect(list[2].displayName).toBe("peer-b");
+  });
+
+  test("peer join/leave transitions keep a stable sorted roster", () => {
+    const room = "abc123abc123";
+    const coordinator = `${PEER_ID_PREFIX}${room}`;
+    // Join-request: only local is present.
+    let ids = getKnownPeerIdsPure("peer-a", [], room);
+    expect(ids).toEqual(["peer-a"]);
+    // peer-joined events accumulate known ids (coordinator id never counts).
+    ids = getKnownPeerIdsPure("peer-a", ["peer-b", "peer-c", coordinator], room);
+    expect(ids).toEqual(["peer-a", "peer-b", "peer-c"]);
+    // peer-left removes the peer and keeps deterministic ordering.
+    ids = getKnownPeerIdsPure("peer-b", ["peer-b", "peer-c"], room);
+    expect(ids).toEqual(["peer-b", "peer-c"]);
+    // Empty room has no election candidates.
+    expect(getKnownPeerIdsPure("peer-a", [], room)).toEqual(["peer-a"]);
+  });
+
+  test("coordinator takeover picks the lowest remaining peer", () => {
+    const room = "abc123abc123";
+    expect(shouldTakeOverCoordinatorPure({
+      isCoordinator: false, hasCoordinatorPeer: false, intentionalHangup: false,
+      localPeerId: "a", participantIds: ["b", "a", "c"], roomId: room,
+    })).toBe(true);
+    expect(shouldTakeOverCoordinatorPure({
+      isCoordinator: false, hasCoordinatorPeer: false, intentionalHangup: false,
+      localPeerId: "b", participantIds: ["b", "a", "c"], roomId: room,
+    })).toBe(false);
+    expect(shouldTakeOverCoordinatorPure({
+      isCoordinator: false, hasCoordinatorPeer: false, intentionalHangup: false,
+      localPeerId: "a", participantIds: ["a"], roomId: room,
+    })).toBe(false);
+    expect(shouldTakeOverCoordinatorPure({
+      isCoordinator: true, hasCoordinatorPeer: true, intentionalHangup: false,
+      localPeerId: "a", participantIds: ["a", "b"], roomId: room,
+    })).toBe(false);
+    expect(shouldTakeOverCoordinatorPure({
+      isCoordinator: false, hasCoordinatorPeer: false, intentionalHangup: true,
+      localPeerId: "a", participantIds: ["a", "b"], roomId: room,
+    })).toBe(false);
+  });
+});
+
+describe("responsive grid layout", () => {
+  const sizes: Array<[string, number, number]> = [
+    ["desktop", 1920, 1080],
+    ["steam-deck", 1280, 800],
+    ["narrow", 420, 900],
+  ];
+
+  for (const [label, width, height] of sizes) {
+    for (let count = 1; count <= 9; count++) {
+      test(`${label} ${count} tile(s) fits without overflow`, () => {
+        const { columns, rows } = computeGridLayout(count, width, height);
+        expect(columns).toBeGreaterThanOrEqual(1);
+        expect(rows).toBeGreaterThanOrEqual(1);
+        expect(columns * rows).toBeGreaterThanOrEqual(count);
+        expect(rows).toBe(Math.ceil(count / columns));
+        // Avoid absurdly elongated single cells.
+        const cellAspect = (width / columns) / (height / rows);
+        expect(cellAspect).toBeGreaterThan(0.2);
+        expect(cellAspect).toBeLessThan(8);
+      });
+    }
+  }
+
+  test("single tile fills the stage", () => {
+    expect(computeGridLayout(1, 800, 600)).toEqual({ columns: 1, rows: 1 });
+    expect(computeGridLayout(1, 1280, 800)).toEqual({ columns: 1, rows: 1 });
+  });
+
+  test("two tiles are side by side when wide and stacked when tall", () => {
+    expect(computeGridLayout(2, 1200, 600)).toEqual({ columns: 2, rows: 1 });
+    expect(computeGridLayout(2, 420, 900)).toEqual({ columns: 1, rows: 2 });
+  });
+
+  test("3-4 tiles use a compact 2x2-ish grid", () => {
+    const four = computeGridLayout(4, 1280, 800);
+    expect(four.columns).toBe(2);
+    expect(four.rows).toBe(2);
+    const three = computeGridLayout(3, 1280, 800);
+    expect(three.columns * three.rows).toBeGreaterThanOrEqual(3);
+  });
+
+  test("empty or invalid tile counts never break", () => {
+    expect(computeGridLayout(0, 100, 100)).toEqual({ columns: 1, rows: 1 });
+    expect(computeGridLayout(-5, 0, 0)).toEqual({ columns: 1, rows: 1 });
+    expect(computeGridLayout(2.7, Number.NaN, 300).columns).toBeGreaterThanOrEqual(1);
+  });
+});

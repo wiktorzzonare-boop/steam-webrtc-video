@@ -8,8 +8,17 @@ import type {
   StreamKind,
 } from "./types";
 
-export const INVITE_PREFIX = "[SteamWebRTC]";
-export const PEER_ID_PREFIX = "steamwebrtc-room-";
+import {
+  INVITE_PREFIX,
+  PEER_ID_PREFIX,
+  createRoomId as createRoomIdPure,
+  extractInviteRoomId as extractInviteRoomIdPure,
+  getKnownPeerIdsPure,
+  isValidRoomId as isValidRoomIdPure,
+  shouldTakeOverCoordinatorPure,
+} from "./roomLogic";
+
+export { INVITE_PREFIX, PEER_ID_PREFIX };
 
 const STUN_SERVERS: RTCIceServer[] = [
   { urls: "stun:stun.l.google.com:19302" },
@@ -43,32 +52,15 @@ function getIceServers(): RTCIceServer[] {
 }
 
 export function createRoomId(): string {
-  const c = (globalThis as unknown as { crypto?: Crypto }).crypto;
-  if (c?.getRandomValues) {
-    const bytes = new Uint8Array(6); // 12 hex chars
-    c.getRandomValues(bytes);
-    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
-  }
-  // Fallback only when crypto is unavailable.
-  let out = "";
-  for (let i = 0; i < 12; i++) out += Math.floor(Math.random() * 16).toString(16);
-  return out;
+  return createRoomIdPure();
 }
 
 export function isValidRoomId(roomId: string): boolean {
-  return /^[a-f0-9]{12}$/i.test(roomId) || /^[a-zA-Z0-9_-]{8,32}$/.test(roomId);
+  return isValidRoomIdPure(roomId);
 }
 
 export function extractInviteRoomId(text: string): string | null {
-  if (!text.includes(INVITE_PREFIX)) return null;
-  const match = text.match(/\(Rum:\s*([a-zA-Z0-9_-]{8,64})\)/);
-  if (match) {
-    const roomId = match[1];
-    return isValidRoomId(roomId) ? roomId : null;
-  }
-  const urlMatch = text.match(/[?&]room=([a-zA-Z0-9_-]{8,64})/);
-  if (urlMatch && isValidRoomId(urlMatch[1])) return urlMatch[1];
-  return null;
+  return extractInviteRoomIdPure(text);
 }
 
 function stopStream(stream: MediaStream | null): void {
@@ -199,26 +191,28 @@ function getCoordinatorId(roomId: string): string {
 }
 
 function getKnownPeerIds(state: CallState): string[] {
-  const ids = new Set<string>();
-  const localId = state.localPeer?.id;
-  if (localId) ids.add(localId);
+  const participantIds: string[] = [];
   for (const [peerId, p] of state.participants.entries()) {
-    if (peerId) ids.add(peerId);
-    if (p.dataConn?.open || p.mediaConn || p.incomingScreenConn) ids.add(peerId);
+    if (peerId) participantIds.push(peerId);
+    if (p.dataConn?.open || p.mediaConn || p.incomingScreenConn) participantIds.push(peerId);
   }
-  ids.delete(getCoordinatorId(state.roomId));
-  return Array.from(ids).sort();
+  return getKnownPeerIdsPure(state.localPeer?.id || null, participantIds, state.roomId);
 }
 
 function shouldTakeOverCoordinator(state: CallState): boolean {
-  if (state.isCoordinator || state.coordinatorPeer || state.intentionalHangup) return false;
-  const localId = state.localPeer?.id;
-  if (!localId) return false;
-  const ids = getKnownPeerIds(state);
-  // Only take over when there are still other participants; never resurrect an empty room.
-  const others = ids.filter((id) => id !== localId);
-  if (others.length === 0) return false;
-  return ids[0] === localId;
+  const participantIds: string[] = [];
+  for (const [peerId, p] of state.participants.entries()) {
+    if (peerId) participantIds.push(peerId);
+    if (p.dataConn?.open || p.mediaConn || p.incomingScreenConn) participantIds.push(peerId);
+  }
+  return shouldTakeOverCoordinatorPure({
+    isCoordinator: state.isCoordinator,
+    hasCoordinatorPeer: !!state.coordinatorPeer,
+    intentionalHangup: state.intentionalHangup,
+    localPeerId: state.localPeer?.id || null,
+    participantIds,
+    roomId: state.roomId,
+  });
 }
 
 function scheduleCoordinatorTakeover(state: CallState, opts: JoinRoomOptions): void {
@@ -265,9 +259,11 @@ function setupCameraMediaConn(state: CallState, opts: JoinRoomOptions, conn: Med
   p.mediaConn = conn;
 
   conn.on("stream", (remoteStream: MediaStream) => {
+    if (state.intentionalHangup) return;
     const rp = ensureParticipant(state, remotePeerId);
     if (rp.stream && rp.stream !== remoteStream) stopStream(rp.stream);
     rp.stream = remoteStream;
+    console.log("[SteamWebRTC] Remote camera stream:", remotePeerId, "audio=", remoteStream.getAudioTracks().length, "video=", remoteStream.getVideoTracks().length);
     opts.onEvent({ type: "remote-stream", peerId: remotePeerId, stream: remoteStream, kind: "camera" });
   });
   conn.on("close", () => {
@@ -303,6 +299,7 @@ function setupScreenMediaConn(state: CallState, opts: JoinRoomOptions, conn: Med
   }
 
   conn.on("stream", (remoteStream: MediaStream) => {
+    if (state.intentionalHangup) return;
     const rp = ensureParticipant(state, remotePeerId);
     if (rp.screenStream && rp.screenStream !== remoteStream) stopStream(rp.screenStream);
     rp.screenStream = remoteStream;
@@ -330,7 +327,14 @@ function setupScreenMediaConn(state: CallState, opts: JoinRoomOptions, conn: Med
 function placeCameraCall(state: CallState, opts: JoinRoomOptions, remotePeerId: string): void {
   const localPeer = state.localPeer;
   const localStream = state.localStream;
-  if (!localPeer || !localStream) return;
+  if (!localPeer) return;
+  if (!localStream) {
+    console.warn("[SteamWebRTC] Ingen lokal stream att ringa med (ännu):", remotePeerId);
+    return;
+  }
+  if (localStream.getTracks().length === 0) {
+    console.warn("[SteamWebRTC] Lokal stream saknar spår, ringer inte peer:", remotePeerId);
+  }
   const p = ensureParticipant(state, remotePeerId);
   if (p.mediaConn) return;
   try {
@@ -416,6 +420,7 @@ function safePeerId(v: unknown): string | null {
 }
 
 function handleDataMessage(state: CallState, opts: JoinRoomOptions, fromPeerId: string, data: unknown): void {
+  if (state.intentionalHangup) return;
   if (!isObject(data)) return;
   const msg = data;
   const type = typeof msg.type === "string" ? msg.type : "";
@@ -495,6 +500,7 @@ function setupDataConn(state: CallState, opts: JoinRoomOptions, conn: DataConnec
   if (isCoordinatorPeerId(state, remotePeerId)) {
     state.coordinatorConn = conn;
     conn.on("open", () => {
+      if (state.intentionalHangup) return;
       safeSend(conn, { type: "announce", peerId: state.localPeer?.id, displayName: state.localDisplayName });
       if (state.screenStream) safeSend(conn, { type: "screen-start", peerId: state.localPeer?.id, displayName: state.localDisplayName });
     });
@@ -523,6 +529,7 @@ function setupDataConn(state: CallState, opts: JoinRoomOptions, conn: DataConnec
   p.dataConn = conn;
 
   conn.on("open", () => {
+    if (state.intentionalHangup) return;
     safeSend(conn, { type: "announce", peerId: state.localPeer?.id, displayName: state.localDisplayName });
     if (state.screenStream) {
       safeSend(conn, { type: "screen-start", peerId: state.localPeer?.id, displayName: state.localDisplayName });
@@ -600,6 +607,23 @@ async function becomeCoordinator(state: CallState, opts: JoinRoomOptions, coordi
 }
 
 
+async function ensureLocalAudioFallback(win: PopupWindow, videoConstraints: MediaStreamConstraints["video"]): Promise<MediaStream | null> {
+  const nav = win.navigator as Navigator & { mediaDevices?: MediaDevices };
+  if (!nav.mediaDevices?.getUserMedia) return null;
+  const audioConstraints: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  try {
+    return await nav.mediaDevices.getUserMedia({ video: videoConstraints, audio: audioConstraints });
+  } catch (err) {
+    console.warn("[SteamWebRTC] getUserMedia(video+audio) misslyckades, försöker enbart ljud:", err);
+    try {
+      return await nav.mediaDevices.getUserMedia({ video: false, audio: audioConstraints });
+    } catch (err2) {
+      console.warn("[SteamWebRTC] getUserMedia(audio-only) misslyckades:", err2);
+      return null;
+    }
+  }
+}
+
 export async function getLocalMedia(win: PopupWindow): Promise<{ stream: MediaStream; note: string }> {
   const nav = win.navigator as Navigator & { mediaDevices?: MediaDevices };
   if (!nav.mediaDevices || !nav.mediaDevices.getUserMedia) {
@@ -609,24 +633,15 @@ export async function getLocalMedia(win: PopupWindow): Promise<{ stream: MediaSt
   let stream: MediaStream | null = null;
   let note = "";
 
-  const audioConstraints: MediaTrackConstraints = {
-    echoCancellation: true,
-    noiseSuppression: true,
-    autoGainControl: true,
-  };
-  const attempts: Array<{ constraints: MediaStreamConstraints; noteOnSuccess: string; warn: string }> = [
-    { constraints: { video: LOCAL_VIDEO_CONSTRAINTS, audio: audioConstraints }, noteOnSuccess: "", warn: "getUserMedia(1280x720) misslyckades, försöker enklare videoläge" },
-    { constraints: { video: true, audio: audioConstraints }, noteOnSuccess: "", warn: "getUserMedia(video+audio) misslyckades, försöker enbart ljud" },
-    { constraints: { video: false, audio: audioConstraints }, noteOnSuccess: "Ingen kamera hittades, kör enbart ljud.", warn: "getUserMedia(audio) misslyckades, fortsätter utan lokal media" },
-  ];
-
-  for (const attempt of attempts) {
-    try {
-      stream = await nav.mediaDevices.getUserMedia(attempt.constraints);
-      note = attempt.noteOnSuccess;
-      break;
-    } catch (err) {
-      console.warn(`[SteamWebRTC] ${attempt.warn}:`, err);
+  // Prefer camera+mic, but if camera is busy/missing (NotFoundError/NotReadableError/etc), always retry audio-only.
+  stream = await ensureLocalAudioFallback(win, LOCAL_VIDEO_CONSTRAINTS);
+  if (stream && stream.getVideoTracks().length === 0 && stream.getAudioTracks().length > 0) {
+    note = "Ingen kamera hittades/upptagen, kör enbart ljud.";
+  }
+  if (!stream) {
+    stream = await ensureLocalAudioFallback(win, true);
+    if (stream && stream.getVideoTracks().length === 0 && stream.getAudioTracks().length > 0) {
+      note = "Ingen kamera hittades/upptagen, kör enbart ljud.";
     }
   }
 
@@ -669,12 +684,19 @@ export async function replaceVideoTrackByDevice(state: CallState, deviceId: stri
   localStream.addTrack(newTrack);
   for (const t of newStream.getTracks()) { if (t !== newTrack) { try { t.stop(); } catch { /* ignore */ } } }
 
-  for (const p of state.participants.values()) {
+  for (const [peerId, p] of state.participants.entries()) {
     const pc = getPeerConnection(p.mediaConn);
     if (!pc) continue;
     const sender = pc.getSenders().find((s) => s.track?.kind === "video");
     if (sender) {
-      try { await sender.replaceTrack(newTrack); } catch (err) { console.warn("[SteamWebRTC] replaceTrack video failed:", err); }
+      try { await sender.replaceTrack(newTrack); } catch (err) { console.warn("[SteamWebRTC] replaceTrack video failed for", peerId, err); }
+    } else {
+      // Audio-only session started earlier: renegotiate by placing a fresh camera call.
+      try {
+        closeMediaConn(p.mediaConn);
+        p.mediaConn = null;
+        if (state.opts) placeCameraCall(state, state.opts, peerId);
+      } catch (err) { console.warn("[SteamWebRTC] camera renegotiation failed for", peerId, err); }
     }
   }
   return newTrack;
@@ -692,12 +714,18 @@ export async function replaceAudioTrackByDevice(state: CallState, deviceId: stri
   if (oldTrack) { localStream.removeTrack(oldTrack); try { oldTrack.stop(); } catch { /* ignore */ } }
   localStream.addTrack(newTrack);
 
-  for (const p of state.participants.values()) {
+  for (const [peerId, p] of state.participants.entries()) {
     const pc = getPeerConnection(p.mediaConn);
     if (!pc) continue;
     const sender = pc.getSenders().find((s) => s.track?.kind === "audio");
     if (sender) {
-      try { await sender.replaceTrack(newTrack); } catch (err) { console.warn("[SteamWebRTC] replaceTrack audio failed:", err); }
+      try { await sender.replaceTrack(newTrack); } catch (err) { console.warn("[SteamWebRTC] replaceTrack audio failed for", peerId, err); }
+    } else {
+      try {
+        closeMediaConn(p.mediaConn);
+        p.mediaConn = null;
+        if (state.opts) placeCameraCall(state, state.opts, peerId);
+      } catch (err) { console.warn("[SteamWebRTC] audio renegotiation failed for", peerId, err); }
     }
   }
   return newTrack;
@@ -841,7 +869,8 @@ export async function joinRoom(opts: JoinRoomOptions): Promise<CallState> {
     emit: opts.onEvent,
     intentionalHangup: false,
     takeoverTimer: null,
-  };
+  } as CallState;
+  state.opts = opts;
   opts.onStateCreated?.(state);
   activeRoomId = opts.roomId;
   isInCall = true;
@@ -865,6 +894,7 @@ export async function joinRoom(opts: JoinRoomOptions): Promise<CallState> {
   state.localPeer = localPeer;
 
   localPeer.on("call", (incoming: MediaConnection) => {
+    if (state.intentionalHangup) { try { incoming.close(); } catch { /* ignore */ } return; }
     const remotePeerId = incoming.peer;
     const kind = metadataKind(incoming.metadata);
     const name = (incoming.metadata as { displayName?: string } | undefined)?.displayName;
@@ -898,7 +928,12 @@ export async function joinRoom(opts: JoinRoomOptions): Promise<CallState> {
     try { localPeer.reconnect(); } catch { /* ignore */ }
   });
 
-  await waitForOpen(localPeer, 10000);
+  try {
+    await waitForOpen(localPeer, 10000);
+  } catch (err) {
+    hangupCall(state);
+    throw err;
+  }
   opts.onEvent({ type: "status", message: `Ansluten som ${state.localDisplayName}. Går med i rum ${opts.roomId}...${state.mediaNote ? " " + state.mediaNote : ""}` });
 
   try {

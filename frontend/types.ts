@@ -1,4 +1,5 @@
-import type Peer, { DataConnection, MediaConnection } from "peerjs";
+import type Peer from "peerjs";
+import type { DataConnection, MediaConnection } from "peerjs";
 
 export type StreamKind = "camera" | "screen";
 
@@ -34,6 +35,7 @@ export interface CallState {
   emit: RoomEventHandler;
   intentionalHangup: boolean;
   takeoverTimer: number | null;
+  opts?: JoinRoomOptions;
 }
 
 export interface WinContext {
@@ -49,7 +51,7 @@ export interface WinContext {
   isJoining: boolean;
 }
 
-export type PopupWindow = Window & {
+export type PopupWindow = Window & typeof globalThis & {
   __steamWebRTC?: WinContext;
   document: Document;
 };
@@ -85,6 +87,7 @@ export interface JoinRoomOptions {
   roomId: string;
   win: PopupWindow;
   displayName: string;
+  mode?: "host-or-join" | "join";
   onEvent: RoomEventHandler;
   onStateCreated?: (state: CallState) => void;
 }

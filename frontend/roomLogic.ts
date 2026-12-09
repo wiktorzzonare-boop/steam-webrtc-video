@@ -1,0 +1,131 @@
+export const INVITE_PREFIX = "[SteamWebRTC]";
+export const PEER_ID_PREFIX = "steamwebrtc-room-";
+export const DEFAULT_WEB_CLIENT_BASE_URL = "https://wiktorzzonare-boop.github.io/steam-webrtc-video/";
+export const LEGACY_WEB_CLIENT_BASE_URLS = [
+  "https://wiktorzzonare.github.io/steam-webrtc-video/",
+  "https://wiktorzzonare.github.io/steam-webrtc-video",
+];
+
+export function createRoomId(randomBytes?: Uint8Array): string {
+  const bytes = randomBytes ?? (() => {
+    const c = (globalThis as unknown as { crypto?: Crypto }).crypto;
+    if (c?.getRandomValues) {
+      const b = new Uint8Array(6);
+      c.getRandomValues(b);
+      return b;
+    }
+    const b = new Uint8Array(6);
+    for (let i = 0; i < b.length; i++) b[i] = Math.floor(Math.random() * 256);
+    return b;
+  })();
+  return Array.from(bytes.slice(0, 6), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function isValidRoomId(roomId: string): boolean {
+  return /^[a-f0-9]{12}$/i.test(roomId) || /^[a-zA-Z0-9_-]{8,32}$/.test(roomId);
+}
+
+export function extractInviteRoomId(text: string): string | null {
+  if (typeof text !== "string" || !text) return null;
+  const match = text.match(/\(Rum:\s*([a-zA-Z0-9_-]{8,64})\)/);
+  if (match && isValidRoomId(match[1])) return match[1];
+  const urlMatch = text.match(/[?&]room=([a-zA-Z0-9_-]{8,64})/);
+  if (urlMatch && isValidRoomId(urlMatch[1])) return urlMatch[1];
+  return null;
+}
+
+export function normalizeWebClientBaseUrl(raw: string): string {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return DEFAULT_WEB_CLIENT_BASE_URL;
+  let normalized = trimmed;
+  try {
+    const u = new URL(trimmed);
+    const isLocalhost = u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]";
+    // Require HTTPS in production; allow plain HTTP only for local development.
+    if (u.protocol !== "https:" && !(u.protocol === "http:" && isLocalhost)) return DEFAULT_WEB_CLIENT_BASE_URL;
+    normalized = u.toString();
+  } catch {
+    return DEFAULT_WEB_CLIENT_BASE_URL;
+  }
+  const noSlash = normalized.endsWith("/") ? normalized.slice(0, -1) : normalized;
+  if (LEGACY_WEB_CLIENT_BASE_URLS.includes(normalized) || LEGACY_WEB_CLIENT_BASE_URLS.includes(noSlash)) {
+    return DEFAULT_WEB_CLIENT_BASE_URL;
+  }
+  return normalized;
+}
+
+export function buildInviteMessage(roomId: string, baseUrl: string): string {
+  const base = normalizeWebClientBaseUrl(baseUrl);
+  const url = new URL(base);
+  url.searchParams.set("room", roomId);
+  return `${INVITE_PREFIX} Videosamtal startat (Rum: ${roomId}) | Anslut i webbläsare: ${url.toString()}`;
+}
+
+export function isInviteExpired(ageMs: number | null, previousDay: boolean, maxAgeMs = 15 * 60 * 1000): boolean {
+  if (previousDay) return true;
+  if (ageMs == null) return false;
+  return ageMs > maxAgeMs;
+}
+
+export interface ParticipantLike { peerId: string; displayName?: string }
+
+export function computeParticipantList(localPeerId: string | null, localDisplayName: string, participants: ParticipantLike[]): ParticipantLike[] {
+  const list: ParticipantLike[] = [];
+  if (localPeerId) list.push({ peerId: localPeerId, displayName: localDisplayName });
+  for (const p of participants) if (p.peerId) list.push({ peerId: p.peerId, displayName: p.displayName || p.peerId });
+  const seen = new Set<string>();
+  return list.filter((p) => {
+    if (seen.has(p.peerId)) return false;
+    seen.add(p.peerId);
+    return true;
+  });
+}
+
+export function getKnownPeerIdsPure(localPeerId: string | null, participantIds: string[], roomId: string): string[] {
+  const ids = new Set<string>();
+  if (localPeerId) ids.add(localPeerId);
+  for (const id of participantIds) if (id) ids.add(id);
+  ids.delete(`${PEER_ID_PREFIX}${roomId}`);
+  return Array.from(ids).sort();
+}
+
+export function shouldTakeOverCoordinatorPure(params: {
+  isCoordinator: boolean;
+  hasCoordinatorPeer: boolean;
+  intentionalHangup: boolean;
+  localPeerId: string | null;
+  participantIds: string[];
+  roomId: string;
+}): boolean {
+  if (params.isCoordinator || params.hasCoordinatorPeer || params.intentionalHangup) return false;
+  if (!params.localPeerId) return false;
+  const ids = getKnownPeerIdsPure(params.localPeerId, params.participantIds, params.roomId);
+  const others = ids.filter((id) => id !== params.localPeerId);
+  if (others.length === 0) return false;
+  return ids[0] === params.localPeerId;
+}
+
+export interface GridLayout { columns: number; rows: number }
+export function computeGridLayout(count: number, width: number, height: number): GridLayout {
+  const safeCount = Number.isFinite(count) ? count : 1;
+  const n = Math.max(1, Math.floor(safeCount));
+  const w = Number.isFinite(width) && width > 0 ? width : 640;
+  const h = Number.isFinite(height) && height > 0 ? height : 360;
+  const aspect = w / h;
+  let best: GridLayout = { columns: 1, rows: n };
+  let bestScore = -Infinity;
+  for (let cols = 1; cols <= n; cols++) {
+    const rows = Math.ceil(n / cols);
+    const cellW = w / cols;
+    const cellH = h / rows;
+    const cellAspect = cellW / cellH;
+    // Prefer cells close to 16:9, penalize empty slots and extreme shapes.
+    const empty = cols * rows - n;
+    const aspectPenalty = Math.abs(Math.log(cellAspect / (16 / 9)));
+    const emptyPenalty = empty * 0.18;
+    const balancePenalty = Math.abs((cols / rows) - aspect) * 0.05;
+    const score = -aspectPenalty - emptyPenalty - balancePenalty;
+    if (score > bestScore) { bestScore = score; best = { columns: cols, rows }; }
+  }
+  return best;
+}

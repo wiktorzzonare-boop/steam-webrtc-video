@@ -1,46 +1,35 @@
 import type { PopupWindow } from "./types";
 import { getWinContext } from "./state";
-import { INVITE_PREFIX, createRoomId, extractInviteRoomId, hangupCall } from "./webrtcRoom";
+import { createRoomId, extractInviteRoomId, hangupCall } from "./webrtcRoom";
+import { buildInviteMessage as buildInviteMessagePure, normalizeWebClientBaseUrl } from "./roomLogic";
 import { openCallOverlay } from "./callOverlay";
 
 const sentInvites = new Set<string>();
-export const DEFAULT_WEB_CLIENT_BASE_URL = "https://wiktorzzonare.github.io/steam-webrtc-video/";
+export { DEFAULT_WEB_CLIENT_BASE_URL } from "./roomLogic";
 const WEB_CLIENT_BASE_URL_KEY = "steamwebrtc.webInviteBaseUrl";
-
-function normalizeBaseUrl(raw: string): string {
-  const trimmed = (raw || "").trim();
-  if (!trimmed) return DEFAULT_WEB_CLIENT_BASE_URL;
-  try {
-    const u = new URL(trimmed);
-    if (u.protocol !== "https:" && u.protocol !== "http:") return DEFAULT_WEB_CLIENT_BASE_URL;
-    return u.toString();
-  } catch {
-    return DEFAULT_WEB_CLIENT_BASE_URL;
-  }
-}
 
 export function getWebClientBaseUrl(win?: Window | null): string {
   try {
     const w = win || (typeof window !== "undefined" ? window : null);
     const raw = w?.localStorage?.getItem(WEB_CLIENT_BASE_URL_KEY);
-    if (!raw) return DEFAULT_WEB_CLIENT_BASE_URL;
-    return normalizeBaseUrl(raw);
+    const normalized = normalizeWebClientBaseUrl(raw || "");
+    if (raw && raw !== normalized) {
+      try { w?.localStorage?.setItem(WEB_CLIENT_BASE_URL_KEY, normalized); } catch { /* ignore */ }
+    }
+    return normalized;
   } catch {
-    return DEFAULT_WEB_CLIENT_BASE_URL;
+    return normalizeWebClientBaseUrl("");
   }
 }
 
 export function setWebClientBaseUrl(win: Window | null | undefined, value: string): string {
-  const normalized = normalizeBaseUrl(value);
+  const normalized = normalizeWebClientBaseUrl(value);
   try { (win || window).localStorage?.setItem(WEB_CLIENT_BASE_URL_KEY, normalized); } catch { /* ignore */ }
   return normalized;
 }
 
 export function buildInviteMessage(roomId: string, win?: Window | null): string {
-  const base = getWebClientBaseUrl(win);
-  const url = new URL(base);
-  url.searchParams.set("room", roomId);
-  return `${INVITE_PREFIX} Videosamtal startat (Rum: ${roomId}) | Anslut i webbläsare: ${url.toString()}`;
+  return buildInviteMessagePure(roomId, getWebClientBaseUrl(win));
 }
 
 function getChatIdentifier(doc: Document, popupName: string): string {
@@ -274,7 +263,7 @@ function getSharedAudioContext(win: PopupWindow): AudioContext | null {
     || (win as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!Ctor) return null;
   if (!sharedAudioCtx || sharedAudioCtx.state === "closed") sharedAudioCtx = new Ctor();
-  if (sharedAudioCtx.state === "suspended") void sharedAudioCtx.resume().catch(() => undefined);
+  if (sharedAudioCtx.state === "suspended") void sharedAudioCtx.resume().catch((): void => undefined);
   return sharedAudioCtx;
 }
 
@@ -509,15 +498,6 @@ function makeInviteSignature(ctx: { chatIdentifier: string }, roomId: string, te
   // Include a short DOM context hint to avoid collapsing distinct messages with same room at different times but no timestamp.
   const parentText = normalizeName((node.parentElement?.textContent || "").slice(0, 80));
   return `${ctx.chatIdentifier}|${roomId}|${normalizeName(text).slice(0, 120)}|${tsPart}|${parentText.slice(0, 40)}`;
-}
-
-function isInviteTooOld(node: HTMLElement, maxAgeMs: number): boolean {
-  const now = new Date();
-  const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-  const { timeMs, dayStartMs } = findNearestTimeAndDateDivider(node);
-  if (dayStartMs != null && dayStartMs < todayStart) return true; // previous calendar day
-  if (timeMs == null) return false;
-  return (Date.now() - timeMs) > maxAgeMs;
 }
 
 function getInviteAgeInfo(node: HTMLElement): { ageMs: number | null; previousDay: boolean; known: boolean } {
