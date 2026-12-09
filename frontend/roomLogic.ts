@@ -110,6 +110,31 @@ export function shouldTakeOverCoordinatorPure(params: {
   return ids[0] === params.localPeerId;
 }
 
+export const OVERLAY_MIN_WIDTH = 360;
+export const OVERLAY_MIN_HEIGHT = 260;
+
+export interface OverlayGeometry { left: number; top: number; width: number; height: number }
+export interface ViewportSize { width: number; height: number }
+
+/**
+ * Clamps overlay geometry so it stays fully inside the viewport and never
+ * shrinks below the minimum usable size. Non-finite inputs fall back to the
+ * minimums so a bad measurement can never push the overlay off-screen.
+ */
+export function clampOverlayGeometry(geom: OverlayGeometry, viewport: ViewportSize): OverlayGeometry {
+  const vw = Number.isFinite(viewport.width) && viewport.width > 0 ? viewport.width : 0;
+  const vh = Number.isFinite(viewport.height) && viewport.height > 0 ? viewport.height : 0;
+  const width = Math.max(OVERLAY_MIN_WIDTH, Number.isFinite(geom.width) ? geom.width : OVERLAY_MIN_WIDTH);
+  const height = Math.max(OVERLAY_MIN_HEIGHT, Number.isFinite(geom.height) ? geom.height : OVERLAY_MIN_HEIGHT);
+  const clampedWidth = vw > 0 ? Math.min(width, vw) : width;
+  const clampedHeight = vh > 0 ? Math.min(height, vh) : height;
+  const maxLeft = Math.max(0, vw - clampedWidth);
+  const maxTop = Math.max(0, vh - clampedHeight);
+  const left = Math.min(maxLeft, Math.max(0, Number.isFinite(geom.left) ? geom.left : 0));
+  const top = Math.min(maxTop, Math.max(0, Number.isFinite(geom.top) ? geom.top : 0));
+  return { left, top, width: clampedWidth, height: clampedHeight };
+}
+
 export interface GridLayout { columns: number; rows: number }
 export function computeGridLayout(count: number, width: number, height: number): GridLayout {
   const safeCount = Number.isFinite(count) ? count : 1;

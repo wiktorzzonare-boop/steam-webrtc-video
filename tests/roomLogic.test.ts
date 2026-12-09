@@ -2,8 +2,11 @@ import { describe, expect, test } from "bun:test";
 import {
   DEFAULT_WEB_CLIENT_BASE_URL,
   INVITE_PREFIX,
+  OVERLAY_MIN_HEIGHT,
+  OVERLAY_MIN_WIDTH,
   PEER_ID_PREFIX,
   buildInviteMessage,
+  clampOverlayGeometry,
   computeGridLayout,
   computeParticipantList,
   createRoomId,
@@ -185,5 +188,64 @@ describe("responsive grid layout", () => {
     expect(computeGridLayout(0, 100, 100)).toEqual({ columns: 1, rows: 1 });
     expect(computeGridLayout(-5, 0, 0)).toEqual({ columns: 1, rows: 1 });
     expect(computeGridLayout(2.7, Number.NaN, 300).columns).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe("clampOverlayGeometry", () => {
+  const viewport = { width: 1280, height: 800 };
+
+  test("minimum overlay size is 360x260", () => {
+    expect(OVERLAY_MIN_WIDTH).toBe(360);
+    expect(OVERLAY_MIN_HEIGHT).toBe(260);
+  });
+
+  test("enforces the minimum width and height", () => {
+    const g = clampOverlayGeometry({ left: 50, top: 50, width: 100, height: 40 }, viewport);
+    expect(g.width).toBe(OVERLAY_MIN_WIDTH);
+    expect(g.height).toBe(OVERLAY_MIN_HEIGHT);
+  });
+
+  test("keeps valid geometry untouched", () => {
+    const geom = { left: 100, top: 80, width: 640, height: 480 };
+    expect(clampOverlayGeometry(geom, viewport)).toEqual(geom);
+  });
+
+  test("clamps negative position back into the viewport", () => {
+    const g = clampOverlayGeometry({ left: -250, top: -90, width: 640, height: 480 }, viewport);
+    expect(g.left).toBe(0);
+    expect(g.top).toBe(0);
+  });
+
+  test("clamps position so the overlay never leaves the viewport on the right/bottom", () => {
+    const g = clampOverlayGeometry({ left: 5000, top: 5000, width: 640, height: 480 }, viewport);
+    expect(g.left).toBe(viewport.width - 640);
+    expect(g.top).toBe(viewport.height - 480);
+  });
+
+  test("clamps oversized geometry to the viewport", () => {
+    const g = clampOverlayGeometry({ left: 0, top: 0, width: 99999, height: 99999 }, viewport);
+    expect(g.width).toBe(viewport.width);
+    expect(g.height).toBe(viewport.height);
+  });
+
+  test("non-finite dimensions fall back to the minimums", () => {
+    const g = clampOverlayGeometry(
+      { left: Number.NaN, top: Number.POSITIVE_INFINITY, width: Number.NaN, height: Number.NaN },
+      viewport
+    );
+    expect(g.width).toBe(OVERLAY_MIN_WIDTH);
+    expect(g.height).toBe(OVERLAY_MIN_HEIGHT);
+    expect(Number.isFinite(g.left)).toBe(true);
+    expect(Number.isFinite(g.top)).toBe(true);
+    expect(g.left).toBeGreaterThanOrEqual(0);
+    expect(g.top).toBeGreaterThanOrEqual(0);
+  });
+
+  test("non-finite viewport still yields usable minimum geometry", () => {
+    const g = clampOverlayGeometry({ left: 10, top: 10, width: 500, height: 400 }, { width: Number.NaN, height: 0 });
+    expect(g.width).toBeGreaterThanOrEqual(OVERLAY_MIN_WIDTH);
+    expect(g.height).toBeGreaterThanOrEqual(OVERLAY_MIN_HEIGHT);
+    expect(Number.isFinite(g.left)).toBe(true);
+    expect(Number.isFinite(g.top)).toBe(true);
   });
 });

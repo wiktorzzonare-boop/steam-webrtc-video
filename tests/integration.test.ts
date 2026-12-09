@@ -138,3 +138,67 @@ describe("steam overlay hardening", () => {
     expect(text).toContain('"${env:ProgramFiles(x86)}\\Steam"');
   });
 });
+
+describe("setup-linux.sh flag normalization snippet", () => {
+  const scriptText = readFileSync(linuxScript, "utf8");
+
+  // Extracts the heredoc-defined SNIPPET (the first <<'SNIP' ... SNIP block in
+  // the file; the generated ~/.local/bin/steam wrapper embeds a second copy).
+  function extractSnippet(): string {
+    const lines = scriptText.split("\n");
+    const start = lines.findIndex((l) => l.startsWith("SNIPPET=$(cat <<'SNIP'"));
+    expect(start).toBeGreaterThanOrEqual(0);
+    let end = -1;
+    for (let i = start + 1; i < lines.length; i++) {
+      if (lines[i] === "SNIP") { end = i; break; }
+    }
+    expect(end).toBeGreaterThan(start);
+    return lines.slice(start + 1, end).join("\n");
+  }
+
+  function runSnippet(args: string[], env: Record<string, string>): string[] {
+    const snippet = extractSnippet();
+    const quoted = args.map((a) => `'${a.replace(/'/g, `'\\''`)}'`).join(" ");
+    const script = `set -- ${quoted}\n${snippet}\nprintf '%s\\n' "$@"`;
+    const result = Bun.spawnSync(["bash", "-c", script], {
+      stdout: "pipe",
+      stderr: "pipe",
+      env: { ...process.env, ...env },
+    });
+    expect(result.exitCode).toBe(0);
+    return new TextDecoder().decode(result.stdout).split("\n").filter((l) => l.length > 0);
+  }
+
+  test("snippet merges WebRTCPipeWireCapturer into existing --enable-features on X11", () => {
+    const out = runSnippet(["--enable-features=PlatformHEVCDecoderSupport"], { XDG_SESSION_TYPE: "x11", WAYLAND_DISPLAY: "" });
+    expect(out).toContain("--enable-features=PlatformHEVCDecoderSupport,WebRTCPipeWireCapturer");
+    expect(out).toContain("--auto-select-desktop-capture-source=Entire screen");
+    expect(out).toContain("--use-fake-ui-for-media-stream");
+    expect(out).toContain("--enable-usermedia-screen-capturing");
+  });
+
+  test("snippet drops --auto-select-desktop-capture-source on Wayland", () => {
+    const out = runSnippet(
+      ["--enable-features=PlatformHEVCDecoderSupport", "--auto-select-desktop-capture-source=Entire screen"],
+      { XDG_SESSION_TYPE: "wayland" }
+    );
+    expect(out).toContain("--enable-features=PlatformHEVCDecoderSupport,WebRTCPipeWireCapturer");
+    expect(out.some((l) => l.startsWith("--auto-select-desktop-capture-source"))).toBe(false);
+  });
+
+  test("snippet handles empty args and never duplicates the capturer flag", () => {
+    const out = runSnippet([], { XDG_SESSION_TYPE: "x11", WAYLAND_DISPLAY: "" });
+    expect(out).toContain("--enable-features=WebRTCPipeWireCapturer");
+    const dup = runSnippet(["--enable-features=WebRTCPipeWireCapturer,PlatformHEVCDecoderSupport"], { XDG_SESSION_TYPE: "x11", WAYLAND_DISPLAY: "" });
+    expect(dup.filter((l) => l === "--enable-features=WebRTCPipeWireCapturer,PlatformHEVCDecoderSupport").length).toBe(1);
+  });
+
+  test("snippet merges every --enable-features argument", () => {
+    const out = runSnippet(["--enable-features=Aaa", "--enable-features=PlatformHEVCDecoderSupport"], { XDG_SESSION_TYPE: "x11", WAYLAND_DISPLAY: "" });
+    const featureLines = out.filter((l) => l.startsWith("--enable-features="));
+    expect(featureLines.length).toBeGreaterThan(0);
+    for (const line of featureLines) {
+      expect(line).toContain("WebRTCPipeWireCapturer");
+    }
+  });
+});

@@ -4,12 +4,78 @@ set -euo pipefail
 # Configures Steam on Linux (SteamOS/Arch/Bazzite/Flatpak Steam) so Steam CEF
 # auto-accepts media permissions and enables screen capture for WebRTC.
 # Idempotent: safe to run multiple times.
+#
+# Why a normalization snippet instead of simple flag prepending:
+# Steam itself appends --enable-features=PlatformHEVCDecoderSupport to the very
+# end of steamwebhelper.sh's "$@", and Chromium only honors the LAST
+# --enable-features= flag. Prepending our own flag therefore gets overridden.
+# The snippet below merges WebRTCPipeWireCapturer into every existing
+# --enable-features= argument and drops
+# --auto-select-desktop-capture-source=* on Wayland (where it breaks
+# xdg-desktop-portal screen casting).
 
-FLAGS=(
-  "--use-fake-ui-for-media-stream"
-  "--enable-usermedia-screen-capturing"
-  "--auto-select-desktop-capture-source=Entire screen"
-  "--enable-features=WebRTCPipeWireCapturer"
+MARKER='# --- Steam WebRTC Video: flag normalization ---'
+
+# The snippet is defined once and embedded verbatim into both the patched
+# steamwebhelper.sh files and the generated ~/.local/bin/steam wrapper (which
+# self-heals after Steam updates overwrite the patch).
+SNIPPET=$(cat <<'SNIP'
+# --- Steam WebRTC Video: flag normalization ---
+__swv_wayland=0
+if [ "${XDG_SESSION_TYPE:-}" = "wayland" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; then
+  __swv_wayland=1
+fi
+__swv_args=()
+__swv_have_features=0
+__swv_have_capture=0
+__swv_have_fakeui=0
+__swv_have_usermedia=0
+for __swv_a in "$@"; do
+  case "$__swv_a" in
+    --enable-features=*)
+      __swv_feats="${__swv_a#--enable-features=}"
+      case ",${__swv_feats}," in
+        *,WebRTCPipeWireCapturer,*) ;;
+        *) __swv_feats="${__swv_feats:+${__swv_feats},}WebRTCPipeWireCapturer" ;;
+      esac
+      __swv_args+=("--enable-features=${__swv_feats}")
+      __swv_have_features=1
+      ;;
+    --auto-select-desktop-capture-source=*)
+      if [ "$__swv_wayland" -eq 1 ]; then
+        continue
+      fi
+      __swv_have_capture=1
+      __swv_args+=("$__swv_a")
+      ;;
+    --use-fake-ui-for-media-stream)
+      __swv_have_fakeui=1
+      __swv_args+=("$__swv_a")
+      ;;
+    --enable-usermedia-screen-capturing)
+      __swv_have_usermedia=1
+      __swv_args+=("$__swv_a")
+      ;;
+    *)
+      __swv_args+=("$__swv_a")
+      ;;
+  esac
+done
+if [ "$__swv_have_features" -eq 0 ]; then
+  __swv_args+=("--enable-features=WebRTCPipeWireCapturer")
+fi
+if [ "$__swv_wayland" -eq 0 ] && [ "$__swv_have_capture" -eq 0 ]; then
+  __swv_args+=("--auto-select-desktop-capture-source=Entire screen")
+fi
+if [ "$__swv_have_fakeui" -eq 0 ]; then
+  __swv_args+=("--use-fake-ui-for-media-stream")
+fi
+if [ "$__swv_have_usermedia" -eq 0 ]; then
+  __swv_args+=("--enable-usermedia-screen-capturing")
+fi
+set -- "${__swv_args[@]}"
+# --- End Steam WebRTC Video: flag normalization ---
+SNIP
 )
 
 find_steam_roots() {
@@ -31,6 +97,35 @@ find_steam_roots() {
   done
 }
 
+# Inserts the normalization snippet into a steamwebhelper.sh, right before the
+# first line starting with "exec " (so it runs on every launch, after Steam has
+# assembled its own arguments). Idempotent via the marker comment.
+insert_snippet_into_file() {
+  local target="$1"
+  if grep -Fq -- "$MARKER" "$target"; then
+    return 0
+  fi
+  SWV_SNIPPET="$SNIPPET" python3 - "$target" <<'PY'
+import os, pathlib, sys
+
+path = pathlib.Path(sys.argv[1])
+snippet = os.environ["SWV_SNIPPET"]
+text = path.read_text()
+lines = text.splitlines()
+out = []
+inserted = False
+for line in lines:
+    if not inserted and line.startswith("exec "):
+        out.append(snippet)
+        inserted = True
+    out.append(line)
+if not inserted:
+    out.append(snippet)
+path.write_text("\n".join(out) + "\n")
+print(f"[ok] Inserted flag normalization snippet into {path}")
+PY
+}
+
 patch_webhelper() {
   local root="$1"
   local target="$root/steamrt64/steamwebhelper.sh"
@@ -45,76 +140,36 @@ patch_webhelper() {
     echo "[ok] Backup: $backup"
   fi
 
-  local changed=0
-  for flag in "${FLAGS[@]}"; do
-    if grep -Fq -- "$flag" "$target"; then
-      echo "[ok] Flag already present in $(basename "$target"): $flag"
-    else
-      changed=1
-    fi
-  done
-
-  if [ "$changed" -eq 0 ]; then
+  if grep -Fq -- "$MARKER" "$target"; then
+    echo "[ok] Flag normalization snippet already present in $(basename "$target")"
     return 0
   fi
 
-  python3 - "$target" "${FLAGS[@]}" <<'PY'
-import sys, pathlib, shlex
-path = pathlib.Path(sys.argv[1])
-flags = sys.argv[2:]
-text = path.read_text()
-missing = [f for f in flags if f not in text]
-if not missing:
-    raise SystemExit(0)
-lines = text.splitlines()
-out = []
-inserted = False
-for line in lines:
-    if not inserted and line.startswith("exec "):
-        out.append('# Steam WebRTC Video: auto-media permission / screen capture')
-        out.append('EXTRA_ARGS=()')
-        for f in missing:
-            q = shlex.quote(f)
-            if f.startswith("--enable-features="):
-                out.append(f'case " $* " in *--enable-features=*WebRTCPipeWireCapturer*) ;; *) EXTRA_ARGS+=({q}) ;; esac')
-            elif f == "--auto-select-desktop-capture-source=Entire screen":
-                out.append(f'case " $* " in *"--auto-select-desktop-capture-source=Entire screen"*) ;; *) EXTRA_ARGS+=({q}) ;; esac')
-            else:
-                out.append(f'case " $* " in *" {f} "*) ;; *) EXTRA_ARGS+=({q}) ;; esac')
-        out.append('if [ ${#EXTRA_ARGS[@]} -gt 0 ]; then set -- "${EXTRA_ARGS[@]}" "$@"; fi')
-        inserted = True
-    out.append(line)
-if not inserted:
-    out.append('EXTRA_ARGS=()')
-    for f in missing:
-        q = shlex.quote(f)
-        if f.startswith("--enable-features="):
-            out.append(f'case " $* " in *--enable-features=*WebRTCPipeWireCapturer*) ;; *) EXTRA_ARGS+=({q}) ;; esac')
-        elif f == "--auto-select-desktop-capture-source=Entire screen":
-            out.append(f'case " $* " in *"--auto-select-desktop-capture-source=Entire screen"*) ;; *) EXTRA_ARGS+=({q}) ;; esac')
-        else:
-            out.append(f'case " $* " in *" {f} "*) ;; *) EXTRA_ARGS+=({q}) ;; esac')
-    out.append('if [ ${#EXTRA_ARGS[@]} -gt 0 ]; then set -- "${EXTRA_ARGS[@]}" "$@"; fi')
-path.write_text("\n".join(out) + "\n")
-print(f"[ok] Patched {path} with: {' '.join(missing)}")
-PY
+  insert_snippet_into_file "$target"
 }
 
 install_wrapper() {
   local wrapper="${HOME}/.local/bin/steam"
   mkdir -p "${HOME}/.local/bin"
-  cat > "$wrapper" <<'WRAP'
+  # Split-quoted heredoc trick: the wrapper embeds the snippet verbatim so it
+  # can self-heal patched steamwebhelper.sh files after Steam updates.
+  {
+    cat <<'WRAP'
 #!/usr/bin/env bash
 # Steam WebRTC Video launcher wrapper (user-local).
 # Ensures Steam CEF webhelper has media/screen-capture flags, then launches Steam.
+# Self-heals: re-inserts the flag normalization snippet if Steam updates
+# overwrite the patched steamwebhelper.sh.
 set -euo pipefail
 
-FLAGS=(
-  "--use-fake-ui-for-media-stream"
-  "--enable-usermedia-screen-capturing"
-  "--auto-select-desktop-capture-source=Entire screen"
-  "--enable-features=WebRTCPipeWireCapturer"
+SNIPPET=$(cat <<'SNIP'
+WRAP
+    printf '%s\n' "$SNIPPET"
+    printf 'SNIP\n'
+    cat <<'WRAP'
 )
+
+MARKER='# --- Steam WebRTC Video: flag normalization ---'
 
 roots=(
   "$HOME/.local/share/Steam"
@@ -127,32 +182,29 @@ roots=(
 for root in "${roots[@]}"; do
   target="$root/steamrt64/steamwebhelper.sh"
   [ -f "$target" ] || continue
-  for flag in "${FLAGS[@]}"; do
-    if ! grep -Fq -- "$flag" "$target"; then
-      cp -n "$target" "$target.steamwebrtc.bak" 2>/dev/null || true
-      python3 - "$target" "$flag" <<'PY'
-import sys, pathlib, shlex
-path = pathlib.Path(sys.argv[1]); flag = sys.argv[2]
+  if grep -Fq -- "$MARKER" "$target"; then
+    continue
+  fi
+  cp -n "$target" "$target.steamwebrtc.bak" 2>/dev/null || true
+  SWV_SNIPPET="$SNIPPET" python3 - "$target" <<'PY'
+import os, pathlib, sys
+
+path = pathlib.Path(sys.argv[1])
+snippet = os.environ["SWV_SNIPPET"]
 text = path.read_text()
-if flag in text:
-    raise SystemExit(0)
-q = shlex.quote(flag)
-if flag.startswith('--enable-features='):
-    case = f'case " $* " in *--enable-features=*WebRTCPipeWireCapturer*) ;; *) EXTRA_ARGS+=({q}) ;; esac'
-elif flag == '--auto-select-desktop-capture-source=Entire screen':
-    case = f'case " $* " in *"--auto-select-desktop-capture-source=Entire screen"*) ;; *) EXTRA_ARGS+=({q}) ;; esac'
-else:
-    case = f'case " $* " in *" {flag} "*) ;; *) EXTRA_ARGS+=({q}) ;; esac'
-marker = 'exec ./steamwebhelper'
-if marker in text:
-    text = text.replace(marker, f'EXTRA_ARGS=()\n{case}\nif [ ${{#EXTRA_ARGS[@]}} -gt 0 ]; then set -- "${{EXTRA_ARGS[@]}}" "$@"; fi\n' + marker, 1)
-else:
-    text += f'\n{case}\nif [ ${{#EXTRA_ARGS[@]}} -gt 0 ]; then set -- "${{EXTRA_ARGS[@]}}" "$@"; fi\n'
-path.write_text(text)
+lines = text.splitlines()
+out = []
+inserted = False
+for line in lines:
+    if not inserted and line.startswith("exec "):
+        out.append(snippet)
+        inserted = True
+    out.append(line)
+if not inserted:
+    out.append(snippet)
+path.write_text("\n".join(out) + "\n")
+print(f"[SteamWebRTC] Re-inserted flag normalization into {path}", file=sys.stderr)
 PY
-      echo "[SteamWebRTC] Patched missing flag in $target: $flag" >&2
-    fi
-  done
 done
 
 if [ -x /usr/bin/steam ]; then
@@ -167,6 +219,7 @@ fi
 echo "[SteamWebRTC] Could not find system Steam binary." >&2
 exit 1
 WRAP
+  } > "$wrapper"
   chmod +x "$wrapper"
   echo "[ok] Installed wrapper: $wrapper"
 }

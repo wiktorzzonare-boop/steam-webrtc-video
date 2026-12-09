@@ -742,20 +742,39 @@ async function getDisplayMediaStream(win: PopupWindow): Promise<MediaStream> {
     throw new Error("getDisplayMedia stöds inte i denna miljö. Starta Steam med WebRTC-flaggorna (se scripts/) och kontrollera att PipeWire/portal är aktivt.");
   }
 
-  try {
-    const stream = await nav.mediaDevices.getDisplayMedia({
-      video: { frameRate: { ideal: 30, max: 60 } },
-      audio: false,
-    });
+  const isRetryable = (err: unknown): boolean => {
+    const name = (err as { name?: string } | null)?.name || "";
+    // NotAllowedError = användaren avbröt → försöka inte igen.
+    return name === "NotReadableError" || name === "OverconstrainedError" || name === "AbortError";
+  };
+
+  const grab = async (constraints: DisplayMediaStreamOptions): Promise<MediaStream> => {
+    const stream = await nav.mediaDevices!.getDisplayMedia!(constraints);
     if (stream.getVideoTracks().length > 0) return stream;
     stopStream(stream);
     throw new Error("getDisplayMedia returnerade ingen videospår.");
+  };
+
+  try {
+    return await grab({ video: { frameRate: { ideal: 30, max: 60 } }, audio: false });
   } catch (err) {
-    console.error("[SteamWebRTC] Skärmdelning misslyckades:", err);
-    const e = err as { name?: string; message?: string } | null;
-    const name = e?.name || "Error";
-    const message = e?.message || String(err);
-    throw new Error(`${name}: ${message}`);
+    if (!isRetryable(err)) {
+      console.error("[SteamWebRTC] Skärmdelning misslyckades:", err);
+      const e = err as { name?: string; message?: string } | null;
+      const name = e?.name || "Error";
+      const message = e?.message || String(err);
+      throw new Error(`${name}: ${message}`);
+    }
+    console.warn("[SteamWebRTC] Preferred display constraints failed, retrying with safe constraints:", err);
+    try {
+      return await grab({ video: true, audio: false });
+    } catch (err2) {
+      console.error("[SteamWebRTC] Skärmdelning misslyckades:", err2);
+      const e = err2 as { name?: string; message?: string } | null;
+      const name = e?.name || "Error";
+      const message = e?.message || String(err2);
+      throw new Error(`${name}: ${message}`);
+    }
   }
 }
 

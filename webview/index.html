@@ -683,7 +683,15 @@
     async function startScreenShare() {
       if (!state || state.screenStream) return;
       if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) throw new Error("getDisplayMedia stöds inte i denna webbläsare.");
-      const screenStream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 30, max: 60 } }, audio: false });
+      const grabDisplay = (constraints) => navigator.mediaDevices.getDisplayMedia(constraints);
+      const isRetryable = (err) => { const n = (err && err.name) || ""; return n === "NotReadableError" || n === "OverconstrainedError" || n === "AbortError"; };
+      let screenStream;
+      try { screenStream = await grabDisplay({ video: { frameRate: { ideal: 30, max: 60 } }, audio: false }); }
+      catch (err) {
+        if (!isRetryable(err)) throw err;
+        console.warn("Preferred display constraints failed, retrying with safe constraints:", err);
+        screenStream = await grabDisplay({ video: true, audio: false });
+      }
       const track = screenStream.getVideoTracks()[0]; if (!track) { stopStream(screenStream); throw new Error("Ingen videospår från skärmdelning."); }
       for (const t of screenStream.getTracks()) { if (t.id !== track.id) { try { t.stop(); } catch {} } }
       state.screenStream = screenStream;
