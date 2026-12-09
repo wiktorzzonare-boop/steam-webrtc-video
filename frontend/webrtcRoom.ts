@@ -407,7 +407,7 @@ function isObject(v: unknown): v is Record<string, unknown> {
 
 function safeName(v: unknown, fallback: string): string {
   if (typeof v !== "string") return fallback;
-  const s = v.replace(/[-]/g, "").trim().slice(0, 48);
+  const s = v.replace(/[\u0000-\u001f\u007f]/g, "").replace(/\s+/g, " ").trim().slice(0, 32);
   return s || fallback;
 }
 

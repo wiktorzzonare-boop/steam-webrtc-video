@@ -6,19 +6,21 @@ export const LEGACY_WEB_CLIENT_BASE_URLS = [
   "https://wiktorzzonare.github.io/steam-webrtc-video",
 ];
 
+export const ROOM_ID_BYTES = 8; // 64 bits of entropy -> 16 hex chars
+
 export function createRoomId(randomBytes?: Uint8Array): string {
   const bytes = randomBytes ?? (() => {
     const c = (globalThis as unknown as { crypto?: Crypto }).crypto;
     if (c?.getRandomValues) {
-      const b = new Uint8Array(6);
+      const b = new Uint8Array(ROOM_ID_BYTES);
       c.getRandomValues(b);
       return b;
     }
-    const b = new Uint8Array(6);
+    const b = new Uint8Array(ROOM_ID_BYTES);
     for (let i = 0; i < b.length; i++) b[i] = Math.floor(Math.random() * 256);
     return b;
   })();
-  return Array.from(bytes.slice(0, 6), (b) => b.toString(16).padStart(2, "0")).join("");
+  return Array.from(bytes.slice(0, ROOM_ID_BYTES), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export function isValidRoomId(roomId: string): boolean {
@@ -27,10 +29,15 @@ export function isValidRoomId(roomId: string): boolean {
 
 export function extractInviteRoomId(text: string): string | null {
   if (typeof text !== "string" || !text) return null;
+  // Invite messages: "[SteamWebRTC] Videosamtal (Rum: <id>) | ..." (new and legacy formats).
   const match = text.match(/\(Rum:\s*([a-zA-Z0-9_-]{8,64})\)/);
   if (match && isValidRoomId(match[1])) return match[1];
-  const urlMatch = text.match(/[?&]room=([a-zA-Z0-9_-]{8,64})/);
+  // Query params: ?room=<id> or ?r=<id> (backwards compatible).
+  const urlMatch = text.match(/[?&](?:r|room)=([a-zA-Z0-9_-]{8,64})(?![a-zA-Z0-9_-])/);
   if (urlMatch && isValidRoomId(urlMatch[1])) return urlMatch[1];
+  // Hash formats: /#<id> or #<id> (primary format).
+  const hashMatch = text.match(/#\/?([a-zA-Z0-9_-]{8,64})(?![a-zA-Z0-9_-])/);
+  if (hashMatch && isValidRoomId(hashMatch[1])) return hashMatch[1];
   return null;
 }
 
@@ -55,10 +62,8 @@ export function normalizeWebClientBaseUrl(raw: string): string {
 }
 
 export function buildInviteMessage(roomId: string, baseUrl: string): string {
-  const base = normalizeWebClientBaseUrl(baseUrl);
-  const url = new URL(base);
-  url.searchParams.set("room", roomId);
-  return `${INVITE_PREFIX} Videosamtal startat (Rum: ${roomId}) | Anslut i webbläsare: ${url.toString()}`;
+  const cleanBaseUrl = normalizeWebClientBaseUrl(baseUrl).replace(/\/+$/, "");
+  return `${INVITE_PREFIX} Videosamtal (Rum: ${roomId}) | ${cleanBaseUrl}/#${roomId}`;
 }
 
 export function isInviteExpired(ageMs: number | null, previousDay: boolean, maxAgeMs = 15 * 60 * 1000): boolean {

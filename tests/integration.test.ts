@@ -5,6 +5,7 @@ import { join } from "node:path";
 const root = join(import.meta.dir, "..");
 const linuxScript = join(root, "scripts", "setup-linux.sh");
 const windowsScript = join(root, "scripts", "setup-windows.ps1");
+const webrtcRoomSrc = readFileSync(join(root, "frontend", "webrtcRoom.ts"), "utf8");
 
 describe("shell scripts", () => {
   test("setup-linux.sh passes bash syntax validation", () => {
@@ -81,6 +82,28 @@ describe("web guest assets", () => {
     expect(webviewHtml).toContain("camAutoSwitchCount");
     expect(webviewHtml).toContain("if (camAutoSwitchCount >= 1) return;");
     expect(webviewHtml).toContain("e.isTrusted");
+  });
+
+  test("web guest sets a no-referrer policy and clamps display names to 32 chars", () => {
+    expect(webviewHtml).toContain('<meta name="referrer" content="no-referrer"');
+    expect(docsHtml).toContain('<meta name="referrer" content="no-referrer"');
+    expect(webviewHtml).toContain("slice(0,32)");
+    expect(webrtcRoomSrc).toContain("slice(0, 32)");
+  });
+
+  test("web guest parses hash, ?r= and ?room= room IDs from the URL", () => {
+    expect(webviewHtml).toContain("function roomFromLocation()");
+    expect(webviewHtml).toMatch(/#\\\/\?\(\[a-zA-Z0-9_-\]\{8,64\}\)/);
+    expect(webviewHtml).toMatch(/\[\?&\]\(\?:r\|room\)=/);
+    expect(webviewHtml).toContain('history.replaceState(null, "", "#" + roomId)');
+  });
+
+  test("web guest only uses innerHTML to clear containers (no HTML injection)", () => {
+    const assignments = webviewHtml.match(/\.innerHTML\s*=\s*[^;\n]+/g) || [];
+    expect(assignments.length).toBeGreaterThan(0);
+    for (const assignment of assignments) {
+      expect(assignment.trim()).toMatch(/\.innerHTML\s*=\s*""\s*$/);
+    }
   });
 });
 

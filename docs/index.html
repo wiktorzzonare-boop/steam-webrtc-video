@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="referrer" content="no-referrer" />
   <title>Steam WebRTC - Webbgäst</title>
   <style>
     :root{--bg:#0f141b;--panel:#171a21;--panel2:#1b2838;--line:#2a475e;--line2:#3d6c8f;--text:#c7d5e0;--muted:#8f98a0;--accent:#66c0f4;--good:#5ba32b;--warn:#f0c674;--bad:#e06c75;}
@@ -122,8 +123,25 @@
     const callPanel = $("callPanel");
     const app = $("app");
 
-    const params = new URLSearchParams(location.search);
-    const roomFromUrl = (params.get("room") || "").trim();
+    function validRoomId(id) { return /^[a-f0-9]{12}$/i.test(id) || /^[a-zA-Z0-9_-]{8,32}$/.test(id); }
+    function roomIdFromMaybeUrl(v) {
+      const t = (v || "").trim(); if (!t) return "";
+      const m = t.match(/[?&](?:r|room)=([a-zA-Z0-9_-]{8,64})(?![a-zA-Z0-9_-])/); if (m && validRoomId(m[1])) return m[1];
+      const m2 = t.match(/\(Rum:\s*([a-zA-Z0-9_-]{8,64})\)/); if (m2 && validRoomId(m2[1])) return m2[1];
+      const m3 = t.match(/#\/?([a-zA-Z0-9_-]{8,64})(?![a-zA-Z0-9_-])/); if (m3 && validRoomId(m3[1])) return m3[1];
+      if (validRoomId(t)) return t; return t;
+    }
+    function roomFromLocation() {
+      try {
+        const params = new URLSearchParams(location.search);
+        const q = (params.get("room") || params.get("r") || "").trim();
+        if (q && validRoomId(q)) return q;
+        const h = location.hash.replace(/^#\/?/, "").trim();
+        if (h && validRoomId(h)) return h;
+      } catch {}
+      return "";
+    }
+    const roomFromUrl = roomFromLocation();
     if (roomFromUrl) roomInput.value = roomFromUrl;
     nameInput.value = localStorage.getItem(NAME_KEY) || "Gäst";
 
@@ -137,14 +155,7 @@
     let camAutoSwitchCount = 0;
 
     function setStatus(msg, isErr) { statusText.textContent = msg; statusText.className = isErr ? "err" : ""; }
-    function validRoomId(id) { return /^[a-f0-9]{12}$/i.test(id) || /^[a-zA-Z0-9_-]{8,32}$/.test(id); }
-    function roomIdFromMaybeUrl(v) {
-      const t = (v || "").trim(); if (!t) return "";
-      const m = t.match(/[?&]room=([a-zA-Z0-9_-]{8,64})/); if (m && validRoomId(m[1])) return m[1];
-      const m2 = t.match(/\(Rum:\s*([a-zA-Z0-9_-]{8,64})\)/); if (m2 && validRoomId(m2[1])) return m2[1];
-      if (validRoomId(t)) return t; return t;
-    }
-    function safeName(v, fallback){ const s = typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g," ").replace(/\s+/g," ").trim() : ""; if(!s) return fallback; return s.slice(0,48); }
+    function safeName(v, fallback){ const s = typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g," ").replace(/\s+/g," ").trim() : ""; if(!s) return fallback; return s.slice(0,32); }
     function safePeerId(v){ const s = typeof v === "string" ? v.trim() : ""; return /^[a-zA-Z0-9:_-]{1,128}$/.test(s) ? s : null; }
     function isObject(v){ return !!v && typeof v === "object"; }
     function coordinatorIdFor(roomId){ return PEER_ID_PREFIX + roomId; }
@@ -707,6 +718,7 @@
       const roomId = roomIdFromMaybeUrl(roomInput.value); const displayName = safeName(nameInput.value, "Gäst");
       nameInput.value = displayName; localStorage.setItem(NAME_KEY, displayName); roomInput.value = roomId;
       if (!validRoomId(roomId)) { setStatus("Ogiltigt rum-ID. Klistra in koden eller länken.", true); return; }
+      try { history.replaceState(null, "", "#" + roomId); } catch {}
       if (typeof Peer === "undefined") { setStatus("PeerJS kunde inte laddas. Kontrollera nätet/CDN.", true); return; }
       joinBtn.disabled = true; leaveBtn.disabled = false; setStatus("Startar kamera/mikrofon...", false); roomText.textContent = "Rum: " + roomId;
       state = { roomId, localPeer: null, coordinatorPeer: null, coordinatorConn: null, isCoordinator: false, localStream: null, screenStream: null, participants: new Map(), localDisplayName: displayName, intentionalHangup: false, takeoverTimer: null };

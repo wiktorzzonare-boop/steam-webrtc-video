@@ -639,11 +639,11 @@ function openInvitePopover(rt: OverlayRuntime, anchor: HTMLElement, roomId: stri
     e.preventDefault(); e.stopPropagation();
     const base = setWebClientBaseUrl(rt.win, urlInput.value);
     urlInput.value = base;
-    const url = new URL(base); url.searchParams.set("room", roomId);
-    const ok = await copyText(rt.win, url.toString());
+    const link = `${base.replace(/\/+$/, "")}/#${roomId}`;
+    const ok = await copyText(rt.win, link);
     status.style.color = ok ? "#8f98a0" : "#e06c75";
     status.textContent = ok ? `Webblänk kopierad:
-${url.toString()}` : "Kunde inte kopiera webblänk.";
+${link}` : "Kunde inte kopiera webblänk.";
   };
 
   const render = (filter: string) => {

@@ -17,16 +17,16 @@ import {
 } from "../frontend/roomLogic";
 
 describe("cryptographic room IDs", () => {
-  test("createRoomId generates a valid 12-char hex id", () => {
+  test("createRoomId generates a valid 16-char hex id (64 bits of entropy)", () => {
     const id = createRoomId();
-    expect(id.length).toBe(12);
-    expect(id).toMatch(/^[a-f0-9]{12}$/);
+    expect(id.length).toBe(16);
+    expect(id).toMatch(/^[a-f0-9]{16}$/);
     expect(isValidRoomId(id)).toBe(true);
   });
 
   test("createRoomId is deterministic for injected bytes and never repeats for random ones", () => {
-    const bytes = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x00, 0x7f]);
-    expect(createRoomId(bytes)).toBe("deadbeef007f");
+    const bytes = new Uint8Array([0xde, 0xad, 0xbe, 0xef, 0x00, 0x7f, 0x11, 0x22]);
+    expect(createRoomId(bytes)).toBe("deadbeef007f1122");
     const ids = new Set<string>();
     for (let i = 0; i < 200; i++) ids.add(createRoomId());
     expect(ids.size).toBe(200);
@@ -43,20 +43,28 @@ describe("cryptographic room IDs", () => {
 });
 
 describe("invite messages and expiry", () => {
-  test("extractInviteRoomId parses invite text and room URLs", () => {
-    const message = buildInviteMessage("AbCd1234EfGh", DEFAULT_WEB_CLIENT_BASE_URL);
+  test("extractInviteRoomId parses invite text, hash URLs, and legacy query URLs", () => {
+    const message = buildInviteMessage("AbCd1234EfGh12345678", DEFAULT_WEB_CLIENT_BASE_URL);
     expect(message.startsWith(INVITE_PREFIX)).toBe(true);
-    expect(extractInviteRoomId(message)).toBe("AbCd1234EfGh");
+    expect(extractInviteRoomId(message)).toBe("AbCd1234EfGh12345678");
+    // Primary hash formats.
+    expect(extractInviteRoomId("https://wiktorzzonare-boop.github.io/steam-webrtc-video/#room_ABC-123")).toBe("room_ABC-123");
+    expect(extractInviteRoomId("https://example.com/page#abcd1234efgh")).toBe("abcd1234efgh");
+    // Backwards-compatible query formats.
     expect(extractInviteRoomId("https://wiktorzzonare-boop.github.io/steam-webrtc-video/?room=room_ABC-123")).toBe("room_ABC-123");
+    expect(extractInviteRoomId("https://example.com/?r=abcd1234efgh")).toBe("abcd1234efgh");
     expect(extractInviteRoomId("no invite here")).toBeNull();
     expect(extractInviteRoomId(`${INVITE_PREFIX} (Rum: short)`)).toBeNull();
+    expect(extractInviteRoomId("https://example.com/#short")).toBeNull();
   });
 
-  test("buildInviteMessage encodes the room and base URL", () => {
-    const msg = buildInviteMessage("AbCd1234EfGh", "https://example.com/base");
-    expect(msg).toContain("(Rum: AbCd1234EfGh)");
-    expect(msg).toContain("https://example.com/base?room=AbCd1234EfGh");
-    expect(msg).toContain(INVITE_PREFIX);
+  test("buildInviteMessage produces the compact hash-based format", () => {
+    const msg = buildInviteMessage("AbCd1234EfGh12345678", "https://example.com/base");
+    expect(msg).toBe(`${INVITE_PREFIX} Videosamtal (Rum: AbCd1234EfGh12345678) | https://example.com/base/#AbCd1234EfGh12345678`);
+    // Trailing slashes in the base URL must not produce a double slash.
+    const msg2 = buildInviteMessage("AbCd1234EfGh12345678", "https://example.com/base///");
+    expect(msg2).toContain("| https://example.com/base/#AbCd1234EfGh12345678");
+    expect(msg2).not.toContain("base//");
   });
 
   test("normalizeWebClientBaseUrl migrates legacy default and rejects bad values", () => {
