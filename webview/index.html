@@ -187,6 +187,8 @@
     let spotlightId = null;
     let audioMeters = new Map();
     let meterTimer = null;
+    const speakingHold = new Map(); // peerId -> timestamp of last detected speech (ms)
+    const SPEAKING_HOLD_MS = 300;
     let selectedSpeakerId = "";
     let camSwitchToken = 0;
     let camAutoSwitchCount = 0;
@@ -594,7 +596,7 @@
 
     function ensureAudioMeter(peerId, stream) {
       const old = audioMeters.get(peerId);
-      if (!stream) { if (old) { try { old.source.disconnect(); old.ctx.close(); } catch {} audioMeters.delete(peerId); } return; }
+      if (!stream) { if (old) { try { old.source.disconnect(); old.ctx.close(); } catch {} audioMeters.delete(peerId); } speakingHold.delete(peerId); return; }
       if (old) return;
       const Ctx = window.AudioContext || window.webkitAudioContext; if (!Ctx) return;
       try {
@@ -606,15 +608,17 @@
     function startMeters() {
       stopMeters();
       meterTimer = setInterval(() => {
-        let bestId = null, best = 0.02;
+        const now = Date.now();
         for (const [peerId, m] of audioMeters.entries()) {
-          if (peerId === "local") continue;
-          try { m.analyser.getByteTimeDomainData(m.data); let sum=0; for (let i=0;i<m.data.length;i++){ const v=(m.data[i]-128)/128; sum+=v*v; } const rms=Math.sqrt(sum/m.data.length); if (rms > best) { best=rms; bestId=peerId; } } catch {}
+          let speaking = false;
+          try { m.analyser.getByteTimeDomainData(m.data); speaking = rmsByte(m.data) > 0.02; } catch {}
+          if (speaking) speakingHold.set(peerId, now);
+          const held = speaking || (now - (speakingHold.get(peerId) || 0) < SPEAKING_HOLD_MS);
+          for (const rec of tiles.values()) { if (rec.kind === "camera" && rec.peerId === peerId) rec.tile.classList.toggle("speaking", held); }
         }
-        for (const rec of tiles.values()) { if (rec.kind !== "camera") continue; rec.tile.classList.toggle("speaking", bestId && rec.peerId === bestId); }
-      }, 250);
+      }, 80);
     }
-    function stopMeters() { if (meterTimer) { clearInterval(meterTimer); meterTimer = null; } for (const m of audioMeters.values()) { try { m.source.disconnect(); m.ctx.close(); } catch {} } audioMeters.clear(); for (const rec of tiles.values()) rec.tile.classList.remove("speaking"); }
+    function stopMeters() { if (meterTimer) { clearInterval(meterTimer); meterTimer = null; } for (const m of audioMeters.values()) { try { m.source.disconnect(); m.ctx.close(); } catch {} } audioMeters.clear(); speakingHold.clear(); for (const rec of tiles.values()) rec.tile.classList.remove("speaking"); }
     async function getLocalMedia() {
       let stream = null; let note = "";
       const audio = buildAudioConstraints();

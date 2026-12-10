@@ -358,6 +358,26 @@ function makeDraggable(win: PopupWindow, root: HTMLDivElement, handle: HTMLEleme
 }
 
 /**
+ * Wayland/CEF ignores mouse-driven window dragging for pop-out windows; the
+ * compositor only moves the window when the header declares an app-region.
+ * While popped out the header bar gets `drag`; every interactive control
+ * inside it (buttons, selects, badges) explicitly opts out with `no-drag`
+ * so clicks still work. Docked, the region is neutralized again.
+ */
+function setHeaderAppRegion(header: HTMLDivElement, poppedOut: boolean): void {
+  const region = poppedOut ? "drag" : "no-drag";
+  try {
+    header.style.setProperty("-webkit-app-region", region);
+    header.style.setProperty("app-region", region);
+    const controls = header.querySelectorAll<HTMLElement>("button, select, input");
+    for (const node of Array.from(controls)) {
+      node.style.setProperty("-webkit-app-region", "no-drag");
+      node.style.setProperty("app-region", "no-drag");
+    }
+  } catch { /* ignore */ }
+}
+
+/**
  * Adds edge + corner resize handles to the overlay. Docked: dimensions and
  * position are clamped through clampOverlayGeometry (min 360x260, never
  * off-screen). Popped out: all 8 handles resize/reposition the OS popup window
@@ -1128,6 +1148,7 @@ export async function openCallOverlay(
     if (dockedStyleSnapshot) { handle.root.setAttribute("style", dockedStyleSnapshot); dockedStyleSnapshot = ""; }
     (doc.body || doc.documentElement).appendChild(handle.root);
     ctx.isPoppedOut = false;
+    setHeaderAppRegion(header, false);
     rebindVideos(rt);
     rebindGridObserver(rt);
     setPopoutPref(false);
@@ -1185,6 +1206,7 @@ export async function openCallOverlay(
     if (!popup || !popup.document) return false;
     popoutWin = popup as PopupWindow;
     ctx.isPoppedOut = true;
+    setHeaderAppRegion(header, true);
     if (rt.minimized) setMinimized(false);
     cloneStylesInto(popoutWin.document, win);
     dockedStyleSnapshot = handle.root.getAttribute("style") || "";
@@ -1208,6 +1230,28 @@ export async function openCallOverlay(
   const getPopupWin = (): PopupWindow | null => popoutWin;
   makeDraggable(win, handle.root, header, dragBlocked, getPopupWin);
   const resizer = makeResizable(win, handle.root, dragBlocked, () => { try { layoutTiles(rt); } catch { /* ignore */ } }, getPopupWin);
+
+  // Self-healing watchdog: Steam's chat popups can detach the overlay root or
+  // close the pop-out window behind our back. While docked, re-append the root
+  // to the active Friends document and restore its layout; while popped out,
+  // dock back as soon as the popup window is gone. Media/PeerJS are untouched.
+  const watchdogTimer = win.setInterval(() => {
+    try {
+      if (ctx.isPoppedOut) {
+        if (popoutWin && popoutWin.closed) doDockBack();
+        return;
+      }
+      const rootEl = ctx.overlayRoot;
+      if (!rootEl || rootEl.isConnected) return;
+      const body = win.document.body || win.document.documentElement;
+      if (!body) return;
+      body.appendChild(rootEl);
+      setStyles(rootEl, { position: "fixed", left: "auto", top: "auto", right: "20px", bottom: "20px", inset: "", width: "min(920px, calc(100vw - 40px))", height: "", maxHeight: "calc(100vh - 40px)", borderRadius: "6px", zIndex: "2147483000", display: "flex", visibility: "visible", opacity: "1" });
+      rebindVideos(rt);
+      rebindGridObserver(rt);
+      layoutTiles(rt);
+    } catch { /* ignore */ }
+  }, 1000);
 
   popoutBtn.onclick = () => {
     if (popoutWin) { doDockBack(); return; }
@@ -1378,6 +1422,7 @@ export async function openCallOverlay(
     rt.minimized = false;
     try { stopStatsPolling(rt); } catch { /* ignore */ }
     try { stopCallTimer(rt); } catch { /* ignore */ }
+    try { win.clearInterval(watchdogTimer); } catch { /* ignore */ }
     if (rt.idleTimer != null) { win.clearTimeout(rt.idleTimer); rt.idleTimer = null; }
     if (rt.fsHandler) doc.removeEventListener("fullscreenchange", rt.fsHandler);
     if (rt.webkitFsHandler) doc.removeEventListener("webkitfullscreenchange", rt.webkitFsHandler as EventListener);
