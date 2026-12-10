@@ -1,10 +1,11 @@
 export const INVITE_PREFIX = "[SteamWebRTC]";
 export const PEER_ID_PREFIX = "steamwebrtc-room-";
-export const DEFAULT_WEB_CLIENT_BASE_URL = "https://wiktorzzonare-boop.github.io/steam-webrtc-video/";
-export const LEGACY_WEB_CLIENT_BASE_URLS = [
-  "https://wiktorzzonare.github.io/steam-webrtc-video/",
-  "https://wiktorzzonare.github.io/steam-webrtc-video",
-];
+/**
+ * Optional deployed web-guest client (https://.../). Empty by default so the
+ * plugin never ships someone else's deployment URL; users set it once in the
+ * invite dialog (persisted in localStorage as steamwebrtc.webInviteBaseUrl).
+ */
+export const DEFAULT_WEB_CLIENT_BASE_URL = "";
 
 export const ROOM_ID_BYTES = 8; // 64 bits of entropy -> 16 hex chars
 
@@ -43,26 +44,23 @@ export function extractInviteRoomId(text: string): string | null {
 
 export function normalizeWebClientBaseUrl(raw: string): string {
   const trimmed = (raw || "").trim();
-  if (!trimmed) return DEFAULT_WEB_CLIENT_BASE_URL;
+  if (!trimmed) return "";
   let normalized = trimmed;
   try {
     const u = new URL(trimmed);
     const isLocalhost = u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "[::1]";
     // Require HTTPS in production; allow plain HTTP only for local development.
-    if (u.protocol !== "https:" && !(u.protocol === "http:" && isLocalhost)) return DEFAULT_WEB_CLIENT_BASE_URL;
+    if (u.protocol !== "https:" && !(u.protocol === "http:" && isLocalhost)) return "";
     normalized = u.toString();
   } catch {
-    return DEFAULT_WEB_CLIENT_BASE_URL;
-  }
-  const noSlash = normalized.endsWith("/") ? normalized.slice(0, -1) : normalized;
-  if (LEGACY_WEB_CLIENT_BASE_URLS.includes(normalized) || LEGACY_WEB_CLIENT_BASE_URLS.includes(noSlash)) {
-    return DEFAULT_WEB_CLIENT_BASE_URL;
+    return "";
   }
   return normalized;
 }
 
 export function buildInviteMessage(roomId: string, baseUrl: string): string {
   const cleanBaseUrl = normalizeWebClientBaseUrl(baseUrl).replace(/\/+$/, "");
+  if (!cleanBaseUrl) return `${INVITE_PREFIX} Videosamtal (Rum: ${roomId})`;
   return `${INVITE_PREFIX} Videosamtal (Rum: ${roomId}) | ${cleanBaseUrl}/#${roomId}`;
 }
 
@@ -70,6 +68,16 @@ export function isInviteExpired(ageMs: number | null, previousDay: boolean, maxA
   if (previousDay) return true;
   if (ageMs == null) return false;
   return ageMs > maxAgeMs;
+}
+
+/**
+ * Errors where Chromium/CEF may have opened the portal picker but failed after
+ * the user dismissed it (SteamRT3 + PipeWire). These are safe to retry through
+ * the legacy desktop-capture getUserMedia path. NotAllowedError is deliberately
+ * excluded: it means the user cancelled and must never trigger a second prompt.
+ */
+export function isDesktopCaptureFallbackError(errorName: string | null | undefined): boolean {
+  return errorName === "NotReadableError" || errorName === "AbortError" || errorName === "OverconstrainedError";
 }
 
 export interface ParticipantLike { peerId: string; displayName?: string }

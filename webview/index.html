@@ -24,7 +24,7 @@
     button.primary{background:#2f6d8f} button.good{background:#4f8f25;border-color:#7ed957} button.bad{background:#a33b3b;border-color:#c94f4f}
     .statusbar{padding:8px 12px;border-top:1px solid #223244;color:var(--accent);font-size:12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;min-height:34px}
     .statusbar .muted{color:var(--muted)} .statusbar .err{color:var(--bad)}
-    .main{display:flex;flex-direction:column;min-height:0;flex:1 1 auto;overflow:hidden}
+    .main{display:flex;flex-direction:column;min-height:0;flex:1 1 auto;overflow:hidden;position:relative}
     .gridWrap{position:relative;flex:1 1 auto;min-height:0;overflow:hidden;padding:8px}
     .grid{display:grid;gap:8px;min-height:0;height:100%;width:100%;align-content:stretch;justify-content:stretch}
     .tile{position:relative;background:#0e141b;border:1px solid var(--line);border-radius:4px;overflow:hidden;min-height:0;min-width:0}
@@ -45,6 +45,20 @@
     .spacer{flex:1 1 auto}
     .hint{color:var(--muted);font-size:11px}
     .volrow{display:flex;justify-content:space-between;font-size:10px;color:var(--muted)}
+    .chatBadge{display:none;min-width:16px;height:16px;line-height:16px;padding:0 4px;margin-left:6px;border-radius:8px;background:#c94f4f;color:#fff;font-size:9px;font-weight:700;text-align:center;vertical-align:middle}
+    .chatPanel{display:none;flex-direction:column;gap:6px;position:absolute;right:10px;bottom:64px;width:min(370px,calc(100% - 20px));max-height:48%;background:rgba(20,27,36,.98);border:1px solid var(--line2);border-radius:6px;box-shadow:0 12px 32px rgba(0,0,0,.6);padding:8px;z-index:30}
+    .chatPanel.open{display:flex}
+    .chatHead{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--text);font-weight:600}
+    .chatList{display:flex;flex-direction:column;gap:4px;overflow-y:auto;min-height:60px;flex:1 1 auto;padding-right:2px}
+    .chatRow{display:flex;flex-direction:column;gap:2px;padding:4px 6px;border-radius:3px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.05)}
+    .chatRow.local{background:rgba(102,192,244,.08)}
+    .chatRow .chatMeta{display:flex;justify-content:space-between;gap:8px;font-size:10px;color:var(--muted)}
+    .chatRow .chatAuthor{color:#c7d5e0;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .chatRow.local .chatAuthor{color:var(--accent)}
+    .chatRow .chatText{font-size:12px;color:#dce6ee;white-space:pre-wrap;overflow-wrap:anywhere}
+    .chatInputRow{display:flex;gap:6px;align-items:center}
+    .chatInputRow input{flex:1 1 auto;min-width:0}
+    .chatStatus{font-size:10px;color:var(--muted);min-height:12px}
     @media (max-width:700px){.controls label{min-width:120px;flex-basis:120px}.brand{min-width:0;width:100%}}
   </style>
 </head>
@@ -77,6 +91,8 @@
     <div class="panel main" id="callPanel">
       <div class="gridWrap" id="gridWrap"><div class="grid" id="grid"></div></div>
       <div class="controls" id="controls">
+        <button id="voiceBtn">Röstisolering: PÅ</button>
+        <button id="chatBtn">Rumschatt<span class="chatBadge" id="chatBadge"></span></button>
         <button id="micBtn">Mikrofon: PÅ</button>
         <button id="camBtn">Kamera: PÅ</button>
         <button id="screenBtn">Dela skärm</button>
@@ -86,6 +102,15 @@
         <label id="speakerLabel">Högtalare<select id="speakerSelect"><option value="">Systemstandard</option></select></label>
         <span class="spacer"></span>
         <span class="hint">Klicka på en ruta för volym/visa stort.</span>
+      </div>
+      <div class="chatPanel" id="chatPanel">
+        <div class="chatHead"><span>Rumschatt</span><button id="chatClose">Stäng</button></div>
+        <div class="chatList" id="chatList"></div>
+        <div class="chatInputRow">
+          <input id="chatInput" maxlength="500" placeholder="Skriv till alla i rummet..." />
+          <button id="chatSend">Skicka</button>
+        </div>
+        <div class="chatStatus" id="chatStatus"></div>
       </div>
     </div>
   </div>
@@ -101,6 +126,9 @@
     ];
     const LOCAL_VIDEO = { width: { ideal: 1280 }, height: { ideal: 720 } };
     const NAME_KEY = "steamwebrtc.webGuestName";
+    const VOICE_KEY = "steamwebrtc.voiceIsolation";
+    const CHAT_TYPE = "chat-message";
+    const CHAT_MAX = 500;
 
     const $ = (id) => document.getElementById(id);
     const nameInput = $("nameInput");
@@ -122,6 +150,15 @@
     const countText = $("countText");
     const callPanel = $("callPanel");
     const app = $("app");
+    const voiceBtn = $("voiceBtn");
+    const chatBtn = $("chatBtn");
+    const chatBadge = $("chatBadge");
+    const chatPanel = $("chatPanel");
+    const chatList = $("chatList");
+    const chatInput = $("chatInput");
+    const chatSend = $("chatSend");
+    const chatClose = $("chatClose");
+    const chatStatus = $("chatStatus");
 
     function validRoomId(id) { return /^[a-f0-9]{12}$/i.test(id) || /^[a-zA-Z0-9_-]{8,32}$/.test(id); }
     function roomIdFromMaybeUrl(v) {
@@ -153,6 +190,16 @@
     let selectedSpeakerId = "";
     let camSwitchToken = 0;
     let camAutoSwitchCount = 0;
+    let voiceIsolationEnabled = localStorage.getItem(VOICE_KEY) !== "0";
+    let chatOpen = false;
+    let chatUnread = 0;
+    setVoiceButton();
+    updateChatBadge();
+    voiceBtn.onclick = () => { void setVoiceIsolation(!voiceIsolationEnabled); };
+    chatBtn.onclick = () => setChatOpen(!chatOpen);
+    chatClose.onclick = () => setChatOpen(false);
+    chatSend.onclick = (e) => { e.preventDefault(); sendRoomChat(); };
+    chatInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); sendRoomChat(); } });
 
     function setStatus(msg, isErr) { statusText.textContent = msg; statusText.className = isErr ? "err" : ""; }
     function safeName(v, fallback){ const s = typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g," ").replace(/\s+/g," ").trim() : ""; if(!s) return fallback; return s.slice(0,32); }
@@ -174,11 +221,207 @@
       });
     }
 
-    function ensureParticipant(peerId, displayName) {
+    // --- Discord-style voice isolation (mirrors frontend/audioFilter.ts) ---
+    function buildAudioConstraints(deviceId) {
+      const c = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, googEchoCancellation: true, googNoiseSuppression: true, googAutoGainControl: true, googHighpassFilter: true, googTypingNoiseDetection: true };
+      if (deviceId) c.deviceId = { exact: deviceId };
+      return c;
+    }
+    function dbToGain(db) { return Number.isFinite(db) ? Math.pow(10, db / 20) : 0; }
+    function rmsFloat(arr) { let sum = 0; for (let i = 0; i < arr.length; i++) { const v = arr[i]; sum += v * v; } return arr.length ? Math.sqrt(sum / arr.length) : 0; }
+    function rmsByte(arr) { let sum = 0; for (let i = 0; i < arr.length; i++) { const v = (arr[i] - 128) / 128; sum += v * v; } return arr.length ? Math.sqrt(sum / arr.length) : 0; }
+    function createVoiceIsolation(rawTrack) {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx || !rawTrack || typeof MediaStream === "undefined") return null;
+      let ctx = null, source = null, highpass = null, lowpass = null, presence = null, analyser = null, gate = null, limiter = null, destination = null, outputTrack = null;
+      try {
+        ctx = new Ctx({ latencyHint: "interactive" });
+        source = ctx.createMediaStreamSource(new MediaStream([rawTrack]));
+        highpass = ctx.createBiquadFilter(); highpass.type = "highpass"; highpass.frequency.value = 90; highpass.Q.value = 0.7;
+        lowpass = ctx.createBiquadFilter(); lowpass.type = "lowpass"; lowpass.frequency.value = 7800; lowpass.Q.value = 0.7;
+        presence = ctx.createBiquadFilter(); presence.type = "peaking"; presence.frequency.value = 2500; presence.gain.value = 2.5; presence.Q.value = 1.0;
+        analyser = ctx.createAnalyser(); analyser.fftSize = 1024; analyser.smoothingTimeConstant = 0.35;
+        gate = ctx.createGain(); gate.gain.value = 1;
+        limiter = ctx.createDynamicsCompressor(); limiter.threshold.value = -6; limiter.knee.value = 6; limiter.ratio.value = 12; limiter.attack.value = 0.003; limiter.release.value = 0.25;
+        destination = ctx.createMediaStreamDestination();
+        outputTrack = destination.stream.getAudioTracks()[0] || null;
+        if (!outputTrack) throw new Error("No isolated track");
+        source.connect(highpass); highpass.connect(lowpass); lowpass.connect(presence); presence.connect(analyser); analyser.connect(gate); gate.connect(limiter); limiter.connect(destination);
+        if (ctx.state === "suspended") ctx.resume().catch(() => {});
+      } catch (e) {
+        try { outputTrack && outputTrack.stop(); } catch {}
+        try { ctx && ctx.state !== "closed" && ctx.close().catch(() => {}); } catch {}
+        return null;
+      }
+      const thresholdDb = -45, floorDb = -36, holdMs = 220;
+      const floatSamples = new Float32Array(analyser.fftSize);
+      const byteSamples = new Uint8Array(analyser.fftSize);
+      let smoothed = 1, lastSpeechAt = Date.now(), lastTickAt = Date.now(), disposed = false;
+      const tick = () => {
+        if (disposed || !ctx || !gate) return;
+        const now = Date.now();
+        let rms = 0;
+        try {
+          if (typeof analyser.getFloatTimeDomainData === "function") { analyser.getFloatTimeDomainData(floatSamples); rms = rmsFloat(floatSamples); }
+          else { analyser.getByteTimeDomainData(byteSamples); rms = rmsByte(byteSamples); }
+        } catch { rms = 0; }
+        if (rms >= dbToGain(thresholdDb)) lastSpeechAt = now;
+        const target = (now - lastSpeechAt < holdMs) ? 1 : dbToGain(floorDb);
+        const elapsed = Math.max(1, Math.min(250, now - lastTickAt)); lastTickAt = now;
+        const tc = target > smoothed ? 8 : 120;
+        const alpha = 1 - Math.exp(-elapsed / tc);
+        smoothed = Math.abs(target - smoothed) < 0.0001 ? target : smoothed + (target - smoothed) * alpha;
+        try { gate.gain.setTargetAtTime(smoothed, ctx.currentTime, 0.005); } catch { try { gate.gain.value = smoothed; } catch {} }
+      };
+      const timer = setInterval(tick, 20); tick();
+      return {
+        outputTrack,
+        dispose() {
+          if (disposed) return; disposed = true;
+          try { clearInterval(timer); } catch {}
+          for (const n of [source, highpass, lowpass, presence, analyser, gate, limiter, destination]) { try { n && n.disconnect(); } catch {} }
+          try { outputTrack.stop(); } catch {}
+          try { ctx && ctx.state !== "closed" && ctx.close().catch(() => {}); } catch {}
+        }
+      };
+    }
+    function setVoiceButton() {
+      voiceBtn.textContent = "Röstisolering: " + (voiceIsolationEnabled ? "PÅ" : "AV");
+      voiceBtn.style.backgroundColor = voiceIsolationEnabled ? "" : "#6b4f1d";
+      voiceBtn.title = voiceIsolationEnabled ? "Brusreducering, högpass, närvarotopp och brusgrind aktiva." : "Rå mikrofonsignal skickas.";
+    }
+    function disposeVoiceIsolation() {
+      if (!state || !state.voiceIsolation) return;
+      try { state.voiceIsolation.dispose(); } catch {}
+      state.voiceIsolation = null;
+    }
+    function installVoiceIsolation(stream) {
+      if (!state || !stream) return;
+      const raw = stream.getAudioTracks()[0] || null;
+      state.rawAudioTrack = raw;
+      if (!raw || !voiceIsolationEnabled) return;
+      const proc = createVoiceIsolation(raw);
+      if (!proc) {
+        // Web Audio unavailable: keep sending the raw mic and report the
+        // toggle as off so the UI never claims isolation is active.
+        voiceIsolationEnabled = false;
+        try { localStorage.setItem(VOICE_KEY, "0"); } catch {}
+        setVoiceButton();
+        return;
+      }
+      state.voiceIsolation = proc;
+      proc.outputTrack.enabled = raw.enabled;
+      try { stream.removeTrack(raw); } catch {}
+      try { stream.addTrack(proc.outputTrack); } catch {}
+    }
+    async function replaceAudioForAll(nextTrack) {
+      if (!state || !nextTrack) return;
+      for (const [peerId, p] of state.participants.entries()) {
+        const pc = p.mediaConn && p.mediaConn.peerConnection;
+        const sender = pc && pc.getSenders().find(s => s.track && s.track.kind === "audio");
+        if (sender) { try { await sender.replaceTrack(nextTrack); } catch (e) { console.warn("replaceTrack audio failed", peerId, e); } }
+        else if (p.mediaConn) { closeMc(p.mediaConn); p.mediaConn = null; placeCameraCall(peerId); }
+      }
+    }
+    async function setVoiceIsolation(enabled) {
+      voiceIsolationEnabled = !!enabled;
+      try { localStorage.setItem(VOICE_KEY, voiceIsolationEnabled ? "1" : "0"); } catch {}
+      setVoiceButton();
+      if (!state || !state.localStream) return;
+      const raw = state.rawAudioTrack;
+      if (!raw) return;
+      const current = state.localStream.getAudioTracks()[0] || null;
+      const wasEnabled = current ? current.enabled : raw.enabled;
+      disposeVoiceIsolation();
+      let next = raw;
+      if (voiceIsolationEnabled) {
+        const proc = createVoiceIsolation(raw);
+        if (proc) { state.voiceIsolation = proc; next = proc.outputTrack; }
+        else { voiceIsolationEnabled = false; try { localStorage.setItem(VOICE_KEY, "0"); } catch {} setVoiceButton(); }
+      }
+      next.enabled = wasEnabled;
+      if (current && current !== next) {
+        try { state.localStream.removeTrack(current); } catch {}
+        if (current !== raw) { try { current.stop(); } catch {} }
+      }
+      if (current !== next) { try { state.localStream.addTrack(next); } catch {} }
+      await replaceAudioForAll(next);
+      ensureAudioMeter("local", state.localStream);
+    }
+
+    // --- In-room chat (mirrors frontend/chatMessage.ts) ---
+    function sanitizeChatText(raw) {
+      if (typeof raw !== "string") return null;
+      const s = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, CHAT_MAX).trim();
+      return s || null;
+    }
+    function randomChatId() {
+      try { const b = new Uint8Array(8); crypto.getRandomValues(b); return Array.from(b, x => x.toString(16).padStart(2, "0")).join(""); } catch {}
+      let s = ""; for (let i = 0; i < 16; i++) s += Math.floor(Math.random() * 16).toString(16); return s;
+    }
+    function chatTime(ts) { const d = new Date(ts); if (!Number.isFinite(d.getTime())) return ""; return String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); }
+    function createChatPacket(text) {
+      if (!state) return null;
+      const clean = sanitizeChatText(text); if (!clean) return null;
+      const senderId = (state.localPeer && state.localPeer.id) || "local";
+      return { type: CHAT_TYPE, id: randomChatId(), senderId, senderName: safeName(state.localDisplayName, senderId), text: clean, timestamp: Date.now() };
+    }
+    function parseChatPacket(data, fromPeerId, trustedRelayer) {
+      if (!isObject(data) || data.type !== CHAT_TYPE) return null;
+      if (typeof data.id !== "string" || !/^[a-zA-Z0-9:_-]{1,80}$/.test(data.id)) return null;
+      const text = sanitizeChatText(data.text); if (!text) return null;
+      const claimed = (typeof data.senderId === "string" && /^[a-zA-Z0-9:_-]{1,128}$/.test(data.senderId)) ? data.senderId : fromPeerId;
+      // Only accept the claimed author when it matches the connection it came
+      // from, or when the trusted coordinator is relaying for another guest.
+      const senderId = (claimed === fromPeerId || (trustedRelayer && data.relayed === true)) ? claimed : fromPeerId;
+      return { type: CHAT_TYPE, id: data.id, senderId, senderName: safeName(data.senderName, senderId), text, timestamp: (typeof data.timestamp === "number" && data.timestamp > 0) ? Math.floor(data.timestamp) : Date.now() };
+    }
+    function updateChatBadge() {
+      chatBadge.textContent = chatUnread > 99 ? "99+" : String(chatUnread);
+      chatBadge.style.display = chatUnread > 0 ? "inline-block" : "none";
+    }
+    function appendChat(msg, isLocal) {
+      if (!state || !msg) return;
+      if (state.seenChatIds.has(msg.id)) return;
+      state.seenChatIds.add(msg.id);
+      const localId = state.localPeer && state.localPeer.id;
+      const row = document.createElement("div"); row.className = "chatRow" + (isLocal ? " local" : "");
+      const meta = document.createElement("div"); meta.className = "chatMeta";
+      const author = document.createElement("span"); author.className = "chatAuthor"; author.textContent = (localId && msg.senderId === localId) ? msg.senderName + " (du)" : msg.senderName;
+      const time = document.createElement("span"); time.textContent = chatTime(msg.timestamp); time.style.flex = "0 0 auto";
+      meta.append(author, time);
+      const body = document.createElement("div"); body.className = "chatText"; body.textContent = msg.text;
+      row.append(meta, body); chatList.appendChild(row);
+      while (chatList.children.length > 300) chatList.firstElementChild.remove();
+      chatList.scrollTop = chatList.scrollHeight;
+      if (!chatOpen && !isLocal) { chatUnread += 1; updateChatBadge(); }
+    }
+    function setChatOpen(open) {
+      chatOpen = !!open;
+      chatPanel.classList.toggle("open", chatOpen);
+      chatBtn.classList.toggle("active", chatOpen);
+      if (chatOpen) { chatUnread = 0; updateChatBadge(); chatList.scrollTop = chatList.scrollHeight; setTimeout(() => chatInput.focus(), 0); }
+    }
+    function sendRoomChat() {
+      if (!state) { chatStatus.textContent = "Inte ansluten till rummet än."; return; }
+      const msg = createChatPacket(chatInput.value);
+      if (!msg) { chatStatus.textContent = "Skriv ett meddelande först (max 500 tecken)."; return; }
+      const sent = new Set();
+      for (const p of state.participants.values()) { if (p.dataConn && !sent.has(p.dataConn)) { sent.add(p.dataConn); safeSend(p.dataConn, msg); } }
+      if (state.coordinatorConn && !sent.has(state.coordinatorConn)) safeSend(state.coordinatorConn, msg);
+      appendChat(msg, true);
+      chatInput.value = ""; chatStatus.textContent = "";
+    }
+    function resetChat() {
+      try { chatList.innerHTML = ""; } catch {}
+      chatUnread = 0; updateChatBadge(); chatStatus.textContent = ""; chatInput.value = ""; setChatOpen(false);
+    }
+
+    function ensureParticipant(peerId, displayName, isGuest) {
       if (!state) return null;
       let p = state.participants.get(peerId);
-      if (!p) { p = { peerId, displayName: displayName || peerId, stream: null, screenStream: null, mediaConn: null, screenConn: null, incomingScreenConn: null, dataConn: null }; state.participants.set(peerId, p); updateCount(); }
-      else if (displayName && p.displayName !== displayName) { p.displayName = displayName; }
+      if (!p) { p = { peerId, displayName: displayName || peerId, stream: null, screenStream: null, mediaConn: null, screenConn: null, incomingScreenConn: null, dataConn: null, isGuest: !!isGuest }; state.participants.set(peerId, p); updateCount(); }
+      else { if (displayName && p.displayName !== displayName) { p.displayName = displayName; } if (isGuest) p.isGuest = true; }
       return p;
     }
     function removeParticipant(peerId, ownerState) {
@@ -192,8 +435,8 @@
     }
     function participantList() {
       const list = [];
-      if (state.localPeer && state.localPeer.id) list.push({ peerId: state.localPeer.id, displayName: state.localDisplayName });
-      for (const p of state.participants.values()) list.push({ peerId: p.peerId, displayName: p.displayName || p.peerId });
+      if (state.localPeer && state.localPeer.id) list.push({ peerId: state.localPeer.id, displayName: state.localDisplayName, isGuest: true });
+      for (const p of state.participants.values()) list.push({ peerId: p.peerId, displayName: p.displayName || p.peerId, isGuest: !!p.isGuest });
       const seen = new Set(); return list.filter(p => { if (seen.has(p.peerId)) return false; seen.add(p.peerId); return true; });
     }
     function broadcastRoster() { if (!state || !state.isCoordinator) return; const roster = participantList(); for (const p of state.participants.values()) safeSend(p.dataConn, { type: "roster", participants: roster }); }
@@ -374,7 +617,7 @@
     function stopMeters() { if (meterTimer) { clearInterval(meterTimer); meterTimer = null; } for (const m of audioMeters.values()) { try { m.source.disconnect(); m.ctx.close(); } catch {} } audioMeters.clear(); for (const rec of tiles.values()) rec.tile.classList.remove("speaking"); }
     async function getLocalMedia() {
       let stream = null; let note = "";
-      const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+      const audio = buildAudioConstraints();
       const attempts = [
         { c: { video: LOCAL_VIDEO, audio }, note: "" },
         { c: { video: true, audio }, note: "" },
@@ -395,22 +638,26 @@
 
     async function replaceLocalAudioTrack(deviceId) {
       if (!state || !navigator.mediaDevices?.getUserMedia) return;
-      const constraints = { audio: deviceId ? { deviceId: { exact: deviceId }, echoCancellation: true, noiseSuppression: true, autoGainControl: true } : { echoCancellation: true, noiseSuppression: true, autoGainControl: true }, video: false };
-      const stream = await navigator.mediaDevices.getUserMedia(constraints);
-      const newTrack = stream.getAudioTracks()[0];
-      if (!newTrack) { stopStream(stream); throw new Error("Ingen mikrofonspår hittades."); }
-      const oldTrack = state.localStream.getAudioTracks()[0] || null;
-      if (oldTrack) { newTrack.enabled = oldTrack.enabled; }
-      stopLocalTracks("audio");
-      state.localStream.addTrack(newTrack);
-      for (const [peerId, p] of state.participants.entries()) {
-        const pc = p.mediaConn && p.mediaConn.peerConnection;
-        const sender = pc && pc.getSenders().find(s => s.track && s.track.kind === "audio");
-        if (sender) { await sender.replaceTrack(newTrack); }
-        else if (p.mediaConn) { closeMc(p.mediaConn); p.mediaConn = null; placeCameraCall(peerId); }
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: buildAudioConstraints(deviceId), video: false });
+      const newRaw = stream.getAudioTracks()[0];
+      if (!newRaw) { stopStream(stream); throw new Error("Ingen mikrofonspår hittades."); }
+      const current = state.localStream.getAudioTracks()[0] || null;
+      const oldRaw = state.rawAudioTrack;
+      newRaw.enabled = current ? current.enabled : (oldRaw ? oldRaw.enabled : true);
+      disposeVoiceIsolation();
+      if (current) { try { state.localStream.removeTrack(current); } catch {} if (current !== oldRaw) { try { current.stop(); } catch {} } }
+      if (oldRaw && oldRaw !== newRaw) { try { oldRaw.stop(); } catch {} }
+      state.rawAudioTrack = newRaw;
+      let outgoing = newRaw;
+      if (voiceIsolationEnabled) {
+        const proc = createVoiceIsolation(newRaw);
+        if (proc) { state.voiceIsolation = proc; outgoing = proc.outputTrack; }
       }
+      outgoing.enabled = newRaw.enabled;
+      try { state.localStream.addTrack(outgoing); } catch {}
+      await replaceAudioForAll(outgoing);
       ensureAudioMeter("local", state.localStream);
-      for (const t of stream.getTracks()) { if (t !== newTrack) { try { t.stop(); } catch {} } }
+      for (const t of stream.getTracks()) { if (t !== newRaw) { try { t.stop(); } catch {} } }
     }
 
     async function replaceLocalVideoTrack(deviceId) {
@@ -491,6 +738,11 @@
     }
     function bindLocalUi() {
       if (!state) return;
+      voiceBtn.onclick = () => { void setVoiceIsolation(!voiceIsolationEnabled); };
+      chatBtn.onclick = () => setChatOpen(!chatOpen);
+      chatClose.onclick = () => setChatOpen(false);
+      chatSend.onclick = (e) => { e.preventDefault(); sendRoomChat(); };
+      chatInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); sendRoomChat(); } });
       micBtn.onclick = async () => {
         if (!state.localStream) return;
         let tracks = state.localStream.getAudioTracks();
@@ -615,7 +867,7 @@
       const type = data.type;
       if (type === "announce") {
         const peerId = safePeerId(data.peerId) || fromPeerId; const name = safeName(data.displayName, peerId);
-        ensureParticipant(peerId, name); updateCount(); if (state.isCoordinator) broadcastRoster();
+        ensureParticipant(peerId, name, data.isGuest === true); updateCount(); if (state.isCoordinator) broadcastRoster();
         const localId = state.localPeer && state.localPeer.id;
         if (localId && localId > fromPeerId) {
           const p = state.participants.get(fromPeerId);
@@ -631,9 +883,23 @@
           if (!isObject(item)) continue;
           const peerId = safePeerId(item.peerId); const displayName = safeName(item.displayName, peerId || "Okänd");
           if (!peerId || (state.localPeer && peerId === state.localPeer.id)) continue;
-          ensureParticipant(peerId, displayName); maybeConnectToPeer(peerId);
+          ensureParticipant(peerId, displayName, item.isGuest === true); maybeConnectToPeer(peerId);
         }
         updateCount(); return;
+      }
+      if (type === CHAT_TYPE) {
+        const trustedRelayer = fromPeerId === coordinatorIdFor(state.roomId);
+        const msg = parseChatPacket(data, fromPeerId, trustedRelayer);
+        if (!msg) return;
+        if (state.seenChatIds.has(msg.id)) return;
+        appendChat(msg, false);
+        if (state.isCoordinator && data.relayed !== true) {
+          for (const [peerId, p] of state.participants.entries()) {
+            if (peerId === fromPeerId) continue;
+            safeSend(p.dataConn, Object.assign({}, msg, { relayed: true }));
+          }
+        }
+        return;
       }
       if (type === "screen-start") { const peerId = safePeerId(data.peerId) || fromPeerId; const name = safeName(data.displayName, peerId); ensureParticipant(peerId, name); updateCount(); return; }
       if (type === "screen-stop") {
@@ -648,14 +914,14 @@
       const remotePeerId = conn.peer; if (!state) return;
       if (remotePeerId === coordinatorIdFor(state.roomId)) {
         state.coordinatorConn = conn;
-        conn.on("open", () => { if (!state) return; safeSend(conn, { type: "announce", peerId: state.localPeer.id, displayName: state.localDisplayName }); if (state.screenStream) safeSend(conn, { type: "screen-start", peerId: state.localPeer.id, displayName: state.localDisplayName }); });
+        conn.on("open", () => { if (!state) return; safeSend(conn, { type: "announce", peerId: state.localPeer.id, displayName: state.localDisplayName, isGuest: true }); if (state.screenStream) safeSend(conn, { type: "screen-start", peerId: state.localPeer.id, displayName: state.localDisplayName }); });
         conn.on("data", (d) => handleDataMessage(remotePeerId, d));
         conn.on("close", () => { if (state && state.coordinatorConn === conn) state.coordinatorConn = null; if (state && !state.intentionalHangup && !state.isCoordinator) scheduleCoordinatorTakeover(); });
         conn.on("error", (err) => console.warn("coord dc error", err)); return;
       }
       const meta = conn.metadata || {}; if (meta && meta.probe) { conn.on("open", () => { try { conn.close(); } catch {} }); conn.on("error", () => {}); return; }
       const p = ensureParticipant(remotePeerId); if (p.dataConn && p.dataConn !== conn) closeDc(p.dataConn); p.dataConn = conn;
-      conn.on("open", () => { if (!state) return; safeSend(conn, { type: "announce", peerId: state.localPeer.id, displayName: state.localDisplayName }); if (state.screenStream) safeSend(conn, { type: "screen-start", peerId: state.localPeer.id, displayName: state.localDisplayName }); if (state.isCoordinator) broadcastRoster(); });
+      conn.on("open", () => { if (!state) return; safeSend(conn, { type: "announce", peerId: state.localPeer.id, displayName: state.localDisplayName, isGuest: true }); if (state.screenStream) safeSend(conn, { type: "screen-start", peerId: state.localPeer.id, displayName: state.localDisplayName }); if (state.isCoordinator) broadcastRoster(); });
       conn.on("data", (d) => handleDataMessage(remotePeerId, d));
       conn.on("close", () => { const rp = state && state.participants.get(remotePeerId); if (rp && rp.dataConn === conn) rp.dataConn = null; if (state && state.isCoordinator) { const rp2 = state.participants.get(remotePeerId); if (rp2 && !rp2.mediaConn && !rp2.incomingScreenConn && !rp2.screenConn && !rp2.stream && !rp2.screenStream) { removeParticipant(remotePeerId); broadcastRoster(); } else { broadcastRoster(); } } });
       conn.on("error", (err) => console.warn("dc error", remotePeerId, err));
@@ -685,12 +951,17 @@
       if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) throw new Error("getDisplayMedia stöds inte i denna webbläsare.");
       const grabDisplay = (constraints) => navigator.mediaDevices.getDisplayMedia(constraints);
       const isRetryable = (err) => { const n = (err && err.name) || ""; return n === "NotReadableError" || n === "OverconstrainedError" || n === "AbortError"; };
+      const grabDesktop = () => navigator.mediaDevices.getUserMedia({ video: { mandatory: { chromeMediaSource: "desktop" } }, audio: false });
       let screenStream;
       try { screenStream = await grabDisplay({ video: { frameRate: { ideal: 30, max: 60 } }, audio: false }); }
       catch (err) {
         if (!isRetryable(err)) throw err;
-        console.warn("Preferred display constraints failed, retrying with safe constraints:", err);
-        screenStream = await grabDisplay({ video: true, audio: false });
+        console.warn("Preferred display constraints failed, trying legacy desktop capture:", err);
+        try { screenStream = await grabDesktop(); }
+        catch (desktopErr) {
+          console.warn("Legacy desktop capture failed, retrying safe getDisplayMedia:", desktopErr);
+          screenStream = await grabDisplay({ video: true, audio: false });
+        }
       }
       const track = screenStream.getVideoTracks()[0]; if (!track) { stopStream(screenStream); throw new Error("Ingen videospår från skärmdelning."); }
       for (const t of screenStream.getTracks()) { if (t.id !== track.id) { try { t.stop(); } catch {} } }
@@ -714,9 +985,14 @@
       if (s.takeoverTimer != null) { try { clearTimeout(s.takeoverTimer); } catch {} s.takeoverTimer = null; }
       try { const myId = s.localPeer && s.localPeer.id; for (const p of s.participants.values()) { safeSend(p.dataConn, { type: "peer-left", peerId: myId }); safeSend(p.dataConn, { type: "leave", peerId: myId }); safeSend(p.dataConn, { type: "screen-stop", peerId: myId }); } } catch {}
       try { for (const peerId of Array.from(s.participants.keys())) removeParticipant(peerId, s); } catch {}
-      try { stopStream(s.screenStream); } catch {} s.screenStream = null; try { stopStream(s.localStream); } catch {} s.localStream = null;
+      try { stopStream(s.screenStream); } catch {} s.screenStream = null;
+      try { if (s.voiceIsolation) s.voiceIsolation.dispose(); } catch {} s.voiceIsolation = null;
+      try { if (s.rawAudioTrack) s.rawAudioTrack.stop(); } catch {} s.rawAudioTrack = null;
+      try { stopStream(s.localStream); } catch {} s.localStream = null;
       try { closeDc(s.coordinatorConn); } catch {} s.coordinatorConn = null; try { if (s.localPeer) s.localPeer.destroy(); } catch {} s.localPeer = null; try { if (s.coordinatorPeer) s.coordinatorPeer.destroy(); } catch {} s.coordinatorPeer = null; s.isCoordinator = false;
       stopMeters(); for (const rec of Array.from(tiles.values())) { try{rec.video.pause();}catch{} rec.video.srcObject=null; rec.tile.remove(); } tiles.clear(); spotlightId = null; grid.innerHTML = "";
+      try { s.seenChatIds.clear(); } catch {}
+      resetChat();
       joinBtn.disabled = false; leaveBtn.disabled = true; micBtn.textContent = "Mikrofon: PÅ"; camBtn.textContent = "Kamera: PÅ"; micBtn.style.backgroundColor=""; camBtn.style.backgroundColor=""; screenBtn.textContent="Dela skärm"; screenBtn.style.backgroundColor="";
       roomText.textContent = ""; updateCount(); setStatus(reason || "Lämnade samtalet.", !!isErr);
     }
@@ -729,9 +1005,9 @@
       try { history.replaceState(null, "", "#" + roomId); } catch {}
       if (typeof Peer === "undefined") { setStatus("PeerJS kunde inte laddas. Kontrollera nätet/CDN.", true); return; }
       joinBtn.disabled = true; leaveBtn.disabled = false; setStatus("Startar kamera/mikrofon...", false); roomText.textContent = "Rum: " + roomId;
-      state = { roomId, localPeer: null, coordinatorPeer: null, coordinatorConn: null, isCoordinator: false, localStream: null, screenStream: null, participants: new Map(), localDisplayName: displayName, intentionalHangup: false, takeoverTimer: null };
+      state = { roomId, localPeer: null, coordinatorPeer: null, coordinatorConn: null, isCoordinator: false, localStream: null, screenStream: null, participants: new Map(), localDisplayName: displayName, intentionalHangup: false, takeoverTimer: null, rawAudioTrack: null, voiceIsolation: null, seenChatIds: new Set() };
       try {
-        const local = await getLocalMedia(); if (!state) return; state.localStream = local.stream; if (local.note) setStatus(local.note, false);
+        const local = await getLocalMedia(); if (!state) return; state.localStream = local.stream; installVoiceIsolation(local.stream); if (local.note) setStatus(local.note, false);
         const localRec = ensureTile("local","camera", displayName); attachStream(localRec, local.stream, true); ensureAudioMeter("local", local.stream);
         bindLocalUi(); startMeters(); updateCount(); await refreshDevices();
         setStatus("Ansluter till signalserver...", false);

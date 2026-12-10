@@ -12,6 +12,7 @@ import {
   createRoomId,
   extractInviteRoomId,
   getKnownPeerIdsPure,
+  isDesktopCaptureFallbackError,
   isInviteExpired,
   isValidRoomId,
   normalizeWebClientBaseUrl,
@@ -51,10 +52,10 @@ describe("invite messages and expiry", () => {
     expect(message.startsWith(INVITE_PREFIX)).toBe(true);
     expect(extractInviteRoomId(message)).toBe("AbCd1234EfGh12345678");
     // Primary hash formats.
-    expect(extractInviteRoomId("https://wiktorzzonare-boop.github.io/steam-webrtc-video/#room_ABC-123")).toBe("room_ABC-123");
+    expect(extractInviteRoomId("https://example.com/page/#room_ABC-123")).toBe("room_ABC-123");
     expect(extractInviteRoomId("https://example.com/page#abcd1234efgh")).toBe("abcd1234efgh");
     // Backwards-compatible query formats.
-    expect(extractInviteRoomId("https://wiktorzzonare-boop.github.io/steam-webrtc-video/?room=room_ABC-123")).toBe("room_ABC-123");
+    expect(extractInviteRoomId("https://example.com/page/?room=room_ABC-123")).toBe("room_ABC-123");
     expect(extractInviteRoomId("https://example.com/?r=abcd1234efgh")).toBe("abcd1234efgh");
     expect(extractInviteRoomId("no invite here")).toBeNull();
     expect(extractInviteRoomId(`${INVITE_PREFIX} (Rum: short)`)).toBeNull();
@@ -70,15 +71,20 @@ describe("invite messages and expiry", () => {
     expect(msg2).not.toContain("base//");
   });
 
-  test("normalizeWebClientBaseUrl migrates legacy default and rejects bad values", () => {
-    expect(normalizeWebClientBaseUrl("https://wiktorzzonare.github.io/steam-webrtc-video/"))
-      .toBe(DEFAULT_WEB_CLIENT_BASE_URL);
-    expect(normalizeWebClientBaseUrl("https://wiktorzzonare.github.io/steam-webrtc-video"))
-      .toBe(DEFAULT_WEB_CLIENT_BASE_URL);
+  test("normalizeWebClientBaseUrl accepts HTTPS/localhost and rejects bad values", () => {
     expect(normalizeWebClientBaseUrl("https://example.com/call")).toBe("https://example.com/call");
-    expect(normalizeWebClientBaseUrl("http://example.com/call")).toBe(DEFAULT_WEB_CLIENT_BASE_URL);
-    expect(normalizeWebClientBaseUrl("")).toBe(DEFAULT_WEB_CLIENT_BASE_URL);
-    expect(normalizeWebClientBaseUrl("not a url")).toBe(DEFAULT_WEB_CLIENT_BASE_URL);
+    expect(normalizeWebClientBaseUrl("https://example.com/call/")).toBe("https://example.com/call/");
+    expect(normalizeWebClientBaseUrl("http://localhost:8080/")).toBe("http://localhost:8080/");
+    expect(normalizeWebClientBaseUrl("http://example.com/call")).toBe("");
+    expect(normalizeWebClientBaseUrl("")).toBe("");
+    expect(normalizeWebClientBaseUrl("not a url")).toBe("");
+    expect(DEFAULT_WEB_CLIENT_BASE_URL).toBe("");
+  });
+
+  test("unconfigured web base URL produces a Steam-only invite", () => {
+    const msg = buildInviteMessage("AbCd1234EfGh12345678", "");
+    expect(msg).toBe(`${INVITE_PREFIX} Videosamtal (Rum: AbCd1234EfGh12345678)`);
+    expect(msg).not.toContain("|");
   });
 
   test("isInviteExpired handles previous day, 15 minute threshold and unknown age", () => {
@@ -87,6 +93,19 @@ describe("invite messages and expiry", () => {
     expect(isInviteExpired(16 * 60 * 1000, false)).toBe(true);
     expect(isInviteExpired(0, true)).toBe(true);
     expect(isInviteExpired(60_000, false, 30_000)).toBe(true);
+  });
+});
+
+describe("desktop-capture fallback classification", () => {
+  test("retries only on transient capture errors", () => {
+    expect(isDesktopCaptureFallbackError("NotReadableError")).toBe(true);
+    expect(isDesktopCaptureFallbackError("AbortError")).toBe(true);
+    expect(isDesktopCaptureFallbackError("OverconstrainedError")).toBe(true);
+    expect(isDesktopCaptureFallbackError("NotAllowedError")).toBe(false);
+    expect(isDesktopCaptureFallbackError("NotSupportedError")).toBe(false);
+    expect(isDesktopCaptureFallbackError("")).toBe(false);
+    expect(isDesktopCaptureFallbackError(null)).toBe(false);
+    expect(isDesktopCaptureFallbackError(undefined)).toBe(false);
   });
 });
 

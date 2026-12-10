@@ -5,14 +5,16 @@ What it does:
 - Locates Steam install path (HKCU:\Software\Valve\Steam / SteamPath).
 - Creates/updates a Desktop shortcut "Steam (WebRTC Video)" that launches Steam with
   CEF flags required for getUserMedia/screen capture in Steam chat webviews.
-- Copies the built plugin (.star) into Steam's plugins directory.
+- Copies the built plugin (.star) into Millennium's plugins directory
+  (%LOCALAPPDATA%\millennium\plugins).
 
 Safe to run multiple times (idempotent).
 #>
 
 [CmdletBinding()]
 param(
-  [string]$PluginStarPath = ""
+  [string]$PluginStarPath = "",
+  [string]$SteamPath = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -22,6 +24,12 @@ function Write-Ok([string]$msg) { Write-Host "[ok]   $msg" -ForegroundColor Gree
 function Write-Warn([string]$msg) { Write-Host "[warn] $msg" -ForegroundColor Yellow }
 
 function Get-SteamPath {
+  if ($SteamPath) {
+    $resolved = (Resolve-Path $SteamPath -ErrorAction SilentlyContinue)
+    if ($resolved) { return $resolved.Path }
+    if (Test-Path $SteamPath) { return $SteamPath }
+    throw "Steam path '$SteamPath' does not exist."
+  }
   $regPath = "HKCU:\Software\Valve\Steam"
   if (Test-Path $regPath) {
     $p = (Get-ItemProperty -Path $regPath -Name SteamPath -ErrorAction SilentlyContinue).SteamPath
@@ -57,8 +65,14 @@ function New-OrUpdate-SteamShortcut([string]$steamExe) {
 }
 
 function Copy-PluginStar([string]$steamPath) {
-  $pluginsDir = Join-Path $steamPath "plugins"
-  if (-not (Test-Path $pluginsDir)) { New-Item -ItemType Directory -Path $pluginsDir | Out-Null }
+  # Millennium stores plugins under %LOCALAPPDATA%\millennium\plugins on
+  # Windows (the XDG data dir equivalent of ~/.local/share on Linux).
+  $millenniumPlugins = if ($env:LOCALAPPDATA) {
+    Join-Path $env:LOCALAPPDATA "millennium\plugins"
+  } else {
+    Join-Path $env:USERPROFILE ".local\share\millennium\plugins"
+  }
+  if (-not (Test-Path $millenniumPlugins)) { New-Item -ItemType Directory -Path $millenniumPlugins -Force | Out-Null }
 
   $candidate = $PluginStarPath
   if (-not $candidate) {
@@ -67,8 +81,12 @@ function Copy-PluginStar([string]$steamPath) {
   }
   # Also check Millennium auto output location patterns.
   if (-not (Test-Path $candidate)) {
-    $alt = Join-Path $env:USERPROFILE ".local\share\millennium\plugins\com.local.steamwebrtc.star"
+    $alt = Join-Path $millenniumPlugins "com.local.steamwebrtc.star"
     if (Test-Path $alt) { $candidate = $alt }
+  }
+  if (-not (Test-Path $candidate)) {
+    $legacy = Join-Path $env:USERPROFILE ".local\share\millennium\plugins\com.local.steamwebrtc.star"
+    if (Test-Path $legacy) { $candidate = $legacy }
   }
 
   if (-not (Test-Path $candidate)) {
@@ -76,7 +94,7 @@ function Copy-PluginStar([string]$steamPath) {
     return
   }
 
-  $dest = Join-Path $pluginsDir "com.local.steamwebrtc.star"
+  $dest = Join-Path $millenniumPlugins "com.local.steamwebrtc.star"
   Copy-Item -Path $candidate -Destination $dest -Force
   Write-Ok "Plugin copied to: $dest"
 }

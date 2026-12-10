@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, readFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const root = join(import.meta.dir, "..");
@@ -132,10 +133,135 @@ describe("steam overlay hardening", () => {
     expect(state).toContain('export { DEFAULT_WEB_CLIENT_BASE_URL } from "./roomLogic";');
   });
 
+  test("pop-out uses about:blank across Steam window contexts and docks back", () => {
+    expect(callOverlay).toContain("openStandaloneWindow");
+    expect(callOverlay).toContain("about:blank");
+    expect(callOverlay).toContain('"SteamWebRTCCall"');
+    // `popup=yes` may only appear in the explanatory comment, never as an
+    // actual window feature passed to window.open().
+    expect(callOverlay).not.toContain("popup=yes,");
+    expect(callOverlay).toContain("width=980,height=700,resizable=yes");
+    expect(callOverlay).toContain("win.opener");
+    expect(callOverlay).toContain('addEventListener("beforeunload"');
+    expect(callOverlay).toContain('addEventListener("pagehide"');
+    expect(callOverlay).toContain("rebindGridObserver(rt)");
+    expect(callOverlay).toContain("rebindVideos(rt)");
+  });
+
+  test("web guests get the in-room chat instead of a broken direct-message action", () => {
+    expect(callOverlay).toContain("isGuest");
+    expect(callOverlay).toContain('"Chatta i rummet"');
+    expect(callOverlay).toContain("rt.openRoomChat?.()");
+    expect(callOverlay).not.toContain("Kunde inte skicka till Gäst");
+  });
+
   test("Windows setup expands the ProgramFiles(x86) environment variable", () => {
     const text = readFileSync(windowsScript, "utf8");
     expect(text).not.toContain('"$env:ProgramFiles(x86)\\Steam"');
     expect(text).toContain('"${env:ProgramFiles(x86)}\\Steam"');
+  });
+});
+
+describe("voice isolation, in-room chat and screen-share fallback", () => {
+  const webviewHtml = readFileSync(join(root, "webview", "index.html"), "utf8");
+
+  test("overlay and web guest expose a persisted voice-isolation toggle", () => {
+    expect(webrtcRoomSrc).toContain("createVoiceIsolationProcessor");
+    expect(webrtcRoomSrc).toContain("setVoiceIsolationEnabled");
+    expect(webrtcRoomSrc).toContain("replaceTrack(newTrack)");
+    expect(webrtcRoomSrc).toContain("buildVoiceIsolationAudioConstraints");
+    expect(webrtcRoomSrc).toContain("readVoiceIsolationPreference");
+    expect(webviewHtml).toContain("Röstisolering");
+    expect(webviewHtml).toContain("steamwebrtc.voiceIsolation");
+    expect(webviewHtml).toContain("createVoiceIsolation");
+    expect(webviewHtml).toContain("replaceAudioForAll");
+  });
+
+  test("voice isolation graph uses the documented filter and gate settings", () => {
+    const audioFilter = readFileSync(join(root, "frontend", "audioFilter.ts"), "utf8");
+    expect(audioFilter).toContain("highpassHz: 90");
+    expect(audioFilter).toContain("lowpassHz: 7800");
+    expect(audioFilter).toContain("presenceHz: 2500");
+    expect(audioFilter).toContain("presenceGainDb: 2.5");
+    expect(audioFilter).toContain("gateFloorDb: -36");
+    expect(audioFilter).toContain("attackMs: 8");
+    expect(audioFilter).toContain("holdMs: 220");
+    expect(audioFilter).toContain("releaseMs: 120");
+    expect(audioFilter).toContain("createDynamicsCompressor");
+    expect(audioFilter).toContain("createMediaStreamDestination");
+  });
+
+  test("in-room chat is validated and rendered without HTML injection", () => {
+    expect(webrtcRoomSrc).toContain("parseChatMessage");
+    expect(webrtcRoomSrc).toContain("sendChatMessage");
+    expect(webrtcRoomSrc).toContain("chat-message");
+    expect(webviewHtml).toContain("parseChatPacket");
+    expect(webviewHtml).toContain("Rumschatt");
+    expect(webviewHtml).toContain("chatUnread");
+    expect(webviewHtml).toContain("body.textContent = msg.text");
+    // Chat must never build message HTML from packet text.
+    expect(webviewHtml).not.toMatch(/innerHTML\s*=\s*[^"']*msg\.text/);
+  });
+
+  test("screen sharing falls back to legacy desktop capture only on transient errors", () => {
+    expect(webrtcRoomSrc).toContain("grabDesktopCapture");
+    expect(webrtcRoomSrc).toContain('chromeMediaSource: "desktop"');
+    expect(webrtcRoomSrc).toContain("isDesktopCaptureFallbackError(first.name)");
+    expect(webrtcRoomSrc).toContain("NotAllowedError");
+    expect(webrtcRoomSrc).toMatch(/if \(!isDesktopCaptureFallbackError\(first\.name\)\)/);
+    expect(webviewHtml).toContain("chromeMediaSource");
+    expect(webviewHtml).toContain("isRetryable");
+  });
+});
+
+describe("setup-linux.sh legacy patch cleanup", () => {
+  const scriptText = readFileSync(linuxScript, "utf8");
+
+  test("ships a cleanup pass that removes old EXTRA_ARGS blocks", () => {
+    expect(scriptText).toContain("cleanup_legacy_patch");
+    expect(scriptText).toContain('EXTRA_ARGS=()');
+    expect(scriptText).toContain("legacy flag block");
+    // The unified snippet must remain the only patch mechanism.
+    expect(scriptText).toContain("SNIPPET=$(cat <<'SNIP'");
+  });
+
+  test("re-running the setup removes legacy blocks and stays idempotent", () => {
+    const home = mkdtempSync(join(tmpdir(), "swv-setup-"));
+    try {
+      const helperDir = join(home, ".local", "share", "Steam", "steamrt64");
+      mkdirSync(helperDir, { recursive: true });
+      const helper = join(helperDir, "steamwebhelper.sh");
+      const legacy = [
+        "#!/usr/bin/env bash",
+        "EXTRA_ARGS=()",
+        "for f in \"$@\"; do",
+        "  case \" $* \" in *--enable-features=*WebRTCPipeWireCapturer*) ;; *) EXTRA_ARGS+=(\"--enable-features=WebRTCPipeWireCapturer\") ;; esac",
+        "done",
+        "if [ ${#EXTRA_ARGS[@]} -gt 0 ]; then set -- \"${EXTRA_ARGS[@]}\" \"$@\"; fi",
+        "exec /usr/bin/steam \"$@\"",
+        "",
+      ].join("\n");
+      writeFileSync(helper, legacy);
+      chmodSync(helper, 0o755);
+
+      const env = { ...process.env, HOME: home, XDG_SESSION_TYPE: "x11", WAYLAND_DISPLAY: "" };
+      const run = () => Bun.spawnSync(["bash", linuxScript], { stdout: "pipe", stderr: "pipe", env });
+      const first = run();
+      expect(first.exitCode).toBe(0);
+      const afterFirst = readFileSync(helper, "utf8");
+      expect(afterFirst).not.toContain("EXTRA_ARGS=()");
+      expect(afterFirst).not.toContain("EXTRA_ARGS+=(");
+      expect(afterFirst.match(/# --- Steam WebRTC Video: flag normalization ---/g)?.length).toBe(1);
+      expect(existsSync(join(home, ".local", "bin", "steam"))).toBe(true);
+
+      const second = run();
+      expect(second.exitCode).toBe(0);
+      const afterSecond = readFileSync(helper, "utf8");
+      // Idempotent: the snippet is not inserted twice on re-run.
+      expect(afterSecond).toBe(afterFirst);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 

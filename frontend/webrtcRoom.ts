@@ -14,9 +14,22 @@ import {
   createRoomId as createRoomIdPure,
   extractInviteRoomId as extractInviteRoomIdPure,
   getKnownPeerIdsPure,
+  isDesktopCaptureFallbackError,
   isValidRoomId as isValidRoomIdPure,
   shouldTakeOverCoordinatorPure,
 } from "./roomLogic";
+import {
+  buildVoiceIsolationAudioConstraints,
+  createVoiceIsolationProcessor,
+  readVoiceIsolationPreference,
+  writeVoiceIsolationPreference,
+} from "./audioFilter";
+import {
+  CHAT_MESSAGE_TYPE,
+  createChatMessage,
+  parseChatMessage,
+  type ChatMessage,
+} from "./chatMessage";
 
 export { INVITE_PREFIX, PEER_ID_PREFIX };
 
@@ -68,6 +81,129 @@ function stopStream(stream: MediaStream | null): void {
   for (const track of stream.getTracks()) {
     try { track.stop(); } catch { /* ignore */ }
   }
+}
+
+function getActiveLocalAudioTrack(state: CallState): MediaStreamTrack | null {
+  return state.localStream?.getAudioTracks()[0] || null;
+}
+
+/** Replaces the audio track in the local stream without stopping the raw mic. */
+function swapLocalAudioTrack(state: CallState, nextTrack: MediaStreamTrack): MediaStreamTrack | null {
+  const stream = state.localStream;
+  if (!stream) return null;
+  const previous = stream.getAudioTracks()[0] || null;
+  if (previous === nextTrack) return previous;
+  if (previous) { try { stream.removeTrack(previous); } catch { /* ignore */ } }
+  try { stream.addTrack(nextTrack); } catch { /* ignore */ }
+  return previous;
+}
+
+function disposeVoiceIsolation(state: CallState): void {
+  const processor = state.voiceIsolation;
+  state.voiceIsolation = null;
+  if (!processor) return;
+  try { processor.dispose(); } catch { /* ignore */ }
+}
+
+function createOutgoingAudioTrack(state: CallState, rawTrack: MediaStreamTrack | null): MediaStreamTrack | null {
+  state.rawAudioTrack = rawTrack;
+  if (!rawTrack) return null;
+  if (!state.voiceIsolationEnabled) return rawTrack;
+  const processor = createVoiceIsolationProcessor(rawTrack, { win: state.opts?.win });
+  if (!processor) {
+    // Web Audio unavailable: never advertise isolation as active when the raw
+    // microphone is what actually gets sent.
+    state.voiceIsolationEnabled = false;
+    writeVoiceIsolationPreference(state.opts?.win, false);
+    return rawTrack;
+  }
+  state.voiceIsolation = processor;
+  return processor.outputTrack;
+}
+
+async function replaceAudioTrackForSenders(state: CallState, newTrack: MediaStreamTrack): Promise<void> {
+  for (const [peerId, p] of state.participants.entries()) {
+    const pc = getPeerConnection(p.mediaConn);
+    if (!pc) continue;
+    const sender = pc.getSenders().find((s) => s.track?.kind === "audio");
+    if (sender) {
+      try { await sender.replaceTrack(newTrack); } catch (err) { console.warn("[SteamWebRTC] replaceTrack audio failed for", peerId, err); }
+    } else {
+      try {
+        closeMediaConn(p.mediaConn);
+        p.mediaConn = null;
+        if (state.opts) placeCameraCall(state, state.opts, peerId);
+      } catch (err) { console.warn("[SteamWebRTC] audio renegotiation failed for", peerId, err); }
+    }
+  }
+}
+
+/**
+ * Toggles Discord-style voice isolation live. Never renegotiates the call:
+ * every audio RTCRtpSender is switched with replaceTrack(). When disabled the
+ * Web Audio graph (and its AudioContext) is closed immediately.
+ */
+export async function setVoiceIsolationEnabled(state: CallState, enabled: boolean, win?: PopupWindow): Promise<boolean> {
+  state.voiceIsolationEnabled = !!enabled;
+  writeVoiceIsolationPreference(win ?? state.opts?.win, enabled);
+
+  const raw = state.rawAudioTrack;
+  if (!state.localStream || !raw) {
+    if (state.localStream) state.emit({ type: "local-stream", stream: state.localStream });
+    return false;
+  }
+
+  const current = getActiveLocalAudioTrack(state);
+  const wasEnabled = current?.enabled ?? raw.enabled;
+  disposeVoiceIsolation(state);
+
+  let next: MediaStreamTrack = raw;
+  if (enabled) {
+    const processor = createVoiceIsolationProcessor(raw, { win: win ?? state.opts?.win });
+    if (processor) {
+      state.voiceIsolation = processor;
+      next = processor.outputTrack;
+    } else {
+      // Web Audio is unavailable: keep sending the raw microphone and report
+      // the toggle as off so the UI does not claim isolation is active.
+      state.voiceIsolationEnabled = false;
+      writeVoiceIsolationPreference(win ?? state.opts?.win, false);
+    }
+  }
+  next.enabled = wasEnabled;
+  const previous = swapLocalAudioTrack(state, next);
+  if (previous && previous !== raw) {
+    try { previous.stop(); } catch { /* ignore */ }
+  }
+  await replaceAudioTrackForSenders(state, next);
+  state.emit({ type: "local-stream", stream: state.localStream });
+  return !!state.voiceIsolation;
+}
+
+function sendToAllDataChannels(state: CallState, payload: unknown): void {
+  const sent = new Set<DataConnection>();
+  for (const p of state.participants.values()) {
+    if (p.dataConn && !sent.has(p.dataConn)) { sent.add(p.dataConn); safeSend(p.dataConn, payload); }
+  }
+  if (state.coordinatorConn && !sent.has(state.coordinatorConn)) {
+    sent.add(state.coordinatorConn);
+    safeSend(state.coordinatorConn, payload);
+  }
+}
+
+/** Sends one validated chat packet to every connected participant. */
+export function sendChatMessage(state: CallState | null | undefined, text: string): ChatMessage | null {
+  if (!state || state.intentionalHangup) return null;
+  const message = createChatMessage({
+    text,
+    senderId: state.localPeer?.id || "local",
+    senderName: state.localDisplayName,
+  });
+  if (!message) return null;
+  state.seenChatIds.add(message.id);
+  sendToAllDataChannels(state, message);
+  state.emit({ type: "chat-message", message });
+  return message;
 }
 
 function closeDataConn(conn: DataConnection | null | undefined): void {
@@ -122,10 +258,10 @@ function safeSend(conn: DataConnection | null | undefined, payload: unknown): vo
 function participantList(state: CallState): ParticipantInfo[] {
   const list: ParticipantInfo[] = [];
   if (state.localPeer?.id) {
-    list.push({ peerId: state.localPeer.id, displayName: state.localDisplayName });
+    list.push({ peerId: state.localPeer.id, displayName: state.localDisplayName, isGuest: false });
   }
   for (const p of state.participants.values()) {
-    if (p.peerId) list.push({ peerId: p.peerId, displayName: p.displayName || p.peerId });
+    if (p.peerId) list.push({ peerId: p.peerId, displayName: p.displayName || p.peerId, isGuest: p.isGuest });
   }
   const seen = new Set<string>();
   return list.filter((p) => {
@@ -135,7 +271,7 @@ function participantList(state: CallState): ParticipantInfo[] {
   });
 }
 
-function ensureParticipant(state: CallState, peerId: string, displayName?: string): RoomParticipant {
+function ensureParticipant(state: CallState, peerId: string, displayName?: string, isGuest = false): RoomParticipant {
   let p = state.participants.get(peerId);
   if (!p) {
     p = {
@@ -149,10 +285,12 @@ function ensureParticipant(state: CallState, peerId: string, displayName?: strin
       dataConn: null,
       audioMuted: false,
       videoMuted: false,
+      isGuest,
     };
     state.participants.set(peerId, p);
-  } else if (displayName && p.displayName !== displayName) {
-    p.displayName = displayName;
+  } else {
+    if (displayName && p.displayName !== displayName) p.displayName = displayName;
+    if (isGuest) p.isGuest = true;
   }
   return p;
 }
@@ -428,8 +566,10 @@ function handleDataMessage(state: CallState, opts: JoinRoomOptions, fromPeerId: 
 
   if (type === "announce") {
     const name = safeName(msg.displayName, fromPeerId);
-    const p = ensureParticipant(state, fromPeerId, name);
+    const isGuest = msg.isGuest === true;
+    const p = ensureParticipant(state, fromPeerId, name, isGuest);
     p.displayName = name;
+    p.isGuest = isGuest;
     notifyParticipantsChanged(state);
     if (state.isCoordinator) {
       broadcastRoster(state);
@@ -459,10 +599,31 @@ function handleDataMessage(state: CallState, opts: JoinRoomOptions, fromPeerId: 
       const peerId = safePeerId(item.peerId);
       const displayName = safeName(item.displayName, peerId || "Okänd");
       if (!peerId || peerId === state.localPeer?.id) continue;
-      ensureParticipant(state, peerId, displayName);
+      ensureParticipant(state, peerId, displayName, item.isGuest === true);
       maybeConnectToPeer(state, opts, peerId);
     }
     notifyParticipantsChanged(state);
+    return;
+  }
+
+  if (type === CHAT_MESSAGE_TYPE) {
+    // Only the canonical coordinator may relay a chat packet on behalf of the
+    // original sender; every other sender id stays pinned to its connection.
+    const chat = parseChatMessage(msg, fromPeerId, Date.now(), isCoordinatorPeerId(state, fromPeerId));
+    if (!chat) return;
+    if (!state.seenChatIds.has(chat.id)) {
+      state.seenChatIds.add(chat.id);
+      state.emit({ type: "chat-message", message: chat });
+    }
+    // Coordinator relays chat so rooms with coordinator-only DataChannels keep
+    // working even before every guest has a direct mesh connection. Never relay
+    // an already-relayed packet (prevents relay loops).
+    if (state.isCoordinator && msg.relayed !== true) {
+      for (const [peerId, p] of state.participants.entries()) {
+        if (peerId === fromPeerId) continue;
+        safeSend(p.dataConn, { ...chat, relayed: true });
+      }
+    }
     return;
   }
 
@@ -501,7 +662,7 @@ function setupDataConn(state: CallState, opts: JoinRoomOptions, conn: DataConnec
     state.coordinatorConn = conn;
     conn.on("open", () => {
       if (state.intentionalHangup) return;
-      safeSend(conn, { type: "announce", peerId: state.localPeer?.id, displayName: state.localDisplayName });
+      safeSend(conn, { type: "announce", peerId: state.localPeer?.id, displayName: state.localDisplayName, isGuest: false });
       if (state.screenStream) safeSend(conn, { type: "screen-start", peerId: state.localPeer?.id, displayName: state.localDisplayName });
     });
     conn.on("data", (data: unknown) => handleDataMessage(state, opts, remotePeerId, data));
@@ -610,7 +771,7 @@ async function becomeCoordinator(state: CallState, opts: JoinRoomOptions, coordi
 async function ensureLocalAudioFallback(win: PopupWindow, videoConstraints: MediaStreamConstraints["video"]): Promise<MediaStream | null> {
   const nav = win.navigator as Navigator & { mediaDevices?: MediaDevices };
   if (!nav.mediaDevices?.getUserMedia) return null;
-  const audioConstraints: MediaTrackConstraints = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  const audioConstraints = buildVoiceIsolationAudioConstraints();
   try {
     return await nav.mediaDevices.getUserMedia({ video: videoConstraints, audio: audioConstraints });
   } catch (err) {
@@ -705,75 +866,114 @@ export async function replaceVideoTrackByDevice(state: CallState, deviceId: stri
 export async function replaceAudioTrackByDevice(state: CallState, deviceId: string, win: PopupWindow): Promise<MediaStreamTrack> {
   const nav = win.navigator as Navigator & { mediaDevices?: MediaDevices };
   if (!nav.mediaDevices?.getUserMedia) throw new Error("Kunde inte byta mikrofon: getUserMedia saknas.");
-  const newStream = await nav.mediaDevices.getUserMedia({ audio: { deviceId: { exact: deviceId } }, video: false });
-  const newTrack = newStream.getAudioTracks()[0];
-  if (!newTrack) throw new Error("Ingen ljudspår från vald mikrofon.");
+  const newStream = await nav.mediaDevices.getUserMedia({
+    audio: buildVoiceIsolationAudioConstraints(deviceId),
+    video: false,
+  });
+  const newRawTrack = newStream.getAudioTracks()[0];
+  if (!newRawTrack) { stopStream(newStream); throw new Error("Ingen ljudspår från vald mikrofon."); }
   const localStream = state.localStream;
-  if (!localStream) throw new Error("Ingen lokal stream.");
-  const oldTrack = localStream.getAudioTracks()[0];
-  if (oldTrack) { localStream.removeTrack(oldTrack); try { oldTrack.stop(); } catch { /* ignore */ } }
-  localStream.addTrack(newTrack);
+  if (!localStream) { stopStream(newStream); throw new Error("Ingen lokal stream."); }
 
-  for (const [peerId, p] of state.participants.entries()) {
-    const pc = getPeerConnection(p.mediaConn);
-    if (!pc) continue;
-    const sender = pc.getSenders().find((s) => s.track?.kind === "audio");
-    if (sender) {
-      try { await sender.replaceTrack(newTrack); } catch (err) { console.warn("[SteamWebRTC] replaceTrack audio failed for", peerId, err); }
-    } else {
-      try {
-        closeMediaConn(p.mediaConn);
-        p.mediaConn = null;
-        if (state.opts) placeCameraCall(state, state.opts, peerId);
-      } catch (err) { console.warn("[SteamWebRTC] audio renegotiation failed for", peerId, err); }
-    }
+  const previousActive = getActiveLocalAudioTrack(state);
+  const previousRaw = state.rawAudioTrack;
+  const wasEnabled = previousActive?.enabled ?? previousRaw?.enabled ?? true;
+  newRawTrack.enabled = wasEnabled;
+
+  // Tear down the old graph before switching raw tracks so its AudioContext is
+  // closed exactly once and no stale destination track keeps running.
+  disposeVoiceIsolation(state);
+  if (previousActive) {
+    try { localStream.removeTrack(previousActive); } catch { /* ignore */ }
+    if (previousActive !== previousRaw) { try { previousActive.stop(); } catch { /* ignore */ } }
   }
-  return newTrack;
+  if (previousRaw && previousRaw !== newRawTrack) { try { previousRaw.stop(); } catch { /* ignore */ } }
+
+  const outgoing = createOutgoingAudioTrack(state, newRawTrack) || newRawTrack;
+  outgoing.enabled = wasEnabled;
+  if (outgoing !== newRawTrack) {
+    try { localStream.addTrack(outgoing); } catch { /* ignore */ }
+  } else {
+    try { localStream.addTrack(newRawTrack); } catch { /* ignore */ }
+  }
+  await replaceAudioTrackForSenders(state, outgoing);
+
+  for (const t of newStream.getTracks()) {
+    if (t !== newRawTrack) { try { t.stop(); } catch { /* ignore */ } }
+  }
+  return outgoing;
 }
 
-async function getDisplayMediaStream(win: PopupWindow): Promise<MediaStream> {
+export async function getDisplayMediaStream(win: PopupWindow): Promise<MediaStream> {
   const nav = win.navigator as Navigator & {
     mediaDevices?: MediaDevices & {
       getDisplayMedia?: (constraints?: DisplayMediaStreamOptions) => Promise<MediaStream>;
     };
   };
 
-  if (!nav.mediaDevices || typeof nav.mediaDevices.getDisplayMedia !== "function") {
-    throw new Error("getDisplayMedia stöds inte i denna miljö. Starta Steam med WebRTC-flaggorna (se scripts/) och kontrollera att PipeWire/portal är aktivt.");
-  }
-
-  const isRetryable = (err: unknown): boolean => {
-    const name = (err as { name?: string } | null)?.name || "";
-    // NotAllowedError = användaren avbröt → försöka inte igen.
-    return name === "NotReadableError" || name === "OverconstrainedError" || name === "AbortError";
+  const ensureVideoTrack = (stream: MediaStream, message: string): MediaStream => {
+    if (stream.getVideoTracks().length > 0) return stream;
+    stopStream(stream);
+    throw new Error(message);
   };
+
+  const grabDesktopCapture = async (): Promise<MediaStream> => {
+    if (!nav.mediaDevices || typeof nav.mediaDevices.getUserMedia !== "function") {
+      throw new Error("getUserMedia saknas för desktop-capture.");
+    }
+    // Legacy Chromium/CEF desktop capture. Works in SteamRT3 even when the
+    // PipeWire portal backend (CDesktopCapturePipeWire) fails after startup.
+    const constraints = {
+      video: { mandatory: { chromeMediaSource: "desktop" } },
+      audio: false,
+    } as unknown as MediaStreamConstraints;
+    return ensureVideoTrack(await nav.mediaDevices.getUserMedia(constraints), "Desktop-capture returnerade ingen videospår.");
+  };
+
+  if (!nav.mediaDevices || typeof nav.mediaDevices.getDisplayMedia !== "function") {
+    try {
+      return await grabDesktopCapture();
+    } catch (err) {
+      const e = err as { name?: string; message?: string } | null;
+      throw new Error(`${e?.name || "NotSupportedError"}: ${e?.message || "getDisplayMedia stöds inte i denna miljö. Starta Steam med WebRTC-flaggorna (se scripts/) och kontrollera att PipeWire/portal är aktivt."}`);
+    }
+  }
 
   const grab = async (constraints: DisplayMediaStreamOptions): Promise<MediaStream> => {
     const stream = await nav.mediaDevices!.getDisplayMedia!(constraints);
-    if (stream.getVideoTracks().length > 0) return stream;
-    stopStream(stream);
-    throw new Error("getDisplayMedia returnerade ingen videospår.");
+    return ensureVideoTrack(stream, "getDisplayMedia returnerade ingen videospår.");
+  };
+
+  const errorParts = (err: unknown): { name: string; message: string } => {
+    const e = err as { name?: string; message?: string } | null;
+    return { name: e?.name || "Error", message: e?.message || String(err) };
   };
 
   try {
-    return await grab({ video: { frameRate: { ideal: 30, max: 60 } }, audio: false });
+    return await grab({ video: true, audio: false });
   } catch (err) {
-    if (!isRetryable(err)) {
+    const first = errorParts(err);
+    // NotAllowedError = the user explicitly cancelled the picker: never retry.
+    if (!isDesktopCaptureFallbackError(first.name)) {
       console.error("[SteamWebRTC] Skärmdelning misslyckades:", err);
-      const e = err as { name?: string; message?: string } | null;
-      const name = e?.name || "Error";
-      const message = e?.message || String(err);
-      throw new Error(`${name}: ${message}`);
+      throw new Error(`${first.name}: ${first.message}`);
     }
-    console.warn("[SteamWebRTC] Preferred display constraints failed, retrying with safe constraints:", err);
+
+    // SteamRT3/Wayland: the portal was dismissed or PipeWire failed after
+    // startup. Try the legacy desktop-capture path immediately.
+    console.warn("[SteamWebRTC] getDisplayMedia misslyckades, försöker CEF desktop-capture:", err);
     try {
-      return await grab({ video: true, audio: false });
+      return await grabDesktopCapture();
+    } catch (desktopErr) {
+      console.warn("[SteamWebRTC] CEF desktop-capture misslyckades, försöker getDisplayMedia med frameRate:", desktopErr);
+    }
+
+    try {
+      return await grab({ video: { frameRate: { ideal: 30, max: 60 } }, audio: false });
     } catch (err2) {
+      const second = errorParts(err2);
       console.error("[SteamWebRTC] Skärmdelning misslyckades:", err2);
-      const e = err2 as { name?: string; message?: string } | null;
-      const name = e?.name || "Error";
-      const message = e?.message || String(err2);
-      throw new Error(`${name}: ${message}`);
+      throw new Error(`${second.name}: ${second.message}`);
     }
   }
 }
@@ -848,6 +1048,9 @@ export function hangupCall(state: CallState): void {
       }
     } catch { /* ignore */ }
 
+    disposeVoiceIsolation(state);
+    try { if (state.rawAudioTrack) state.rawAudioTrack.stop(); } catch { /* ignore */ }
+    state.rawAudioTrack = null;
     try { stopStream(state.screenStream); } catch { /* ignore */ }
     state.screenStream = null;
     try { stopStream(state.localStream); } catch { /* ignore */ }
@@ -860,6 +1063,7 @@ export function hangupCall(state: CallState): void {
     if (state.localPeer) { try { state.localPeer.destroy(); } catch { /* ignore */ } state.localPeer = null; }
     state.isCoordinator = false;
     state.participants.clear();
+    state.seenChatIds.clear();
     activeRoomId = null;
     isInCall = false;
     isScreenSharing = false;
@@ -888,6 +1092,10 @@ export async function joinRoom(opts: JoinRoomOptions): Promise<CallState> {
     emit: opts.onEvent,
     intentionalHangup: false,
     takeoverTimer: null,
+    rawAudioTrack: null,
+    voiceIsolation: null,
+    voiceIsolationEnabled: readVoiceIsolationPreference(opts.win),
+    seenChatIds: new Set<string>(),
   } as CallState;
   state.opts = opts;
   opts.onStateCreated?.(state);
@@ -899,6 +1107,16 @@ export async function joinRoom(opts: JoinRoomOptions): Promise<CallState> {
     const { stream, note } = await getLocalMedia(opts.win);
     state.localStream = stream;
     state.mediaNote = note;
+    const rawAudio = stream.getAudioTracks()[0] || null;
+    if (rawAudio) {
+      const outgoing = createOutgoingAudioTrack(state, rawAudio);
+      if (outgoing && outgoing !== rawAudio) {
+        const rawEnabled = rawAudio.enabled;
+        outgoing.enabled = rawEnabled;
+        try { stream.removeTrack(rawAudio); } catch { /* ignore */ }
+        try { stream.addTrack(outgoing); } catch { /* ignore */ }
+      }
+    }
     opts.onEvent({ type: "local-stream", stream });
     if (note) opts.onEvent({ type: "media-note", message: note });
   } catch (err) {

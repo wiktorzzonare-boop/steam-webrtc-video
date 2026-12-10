@@ -78,6 +78,50 @@ set -- "${__swv_args[@]}"
 SNIP
 )
 
+# Removes legacy EXTRA_ARGS blocks written by older plugin versions. Those
+# blocks prepend flags (and can be duplicated on every run); the unified
+# snippet below replaces them and merges/keeps flags in place instead.
+cleanup_legacy_patch() {
+  local target="$1"
+  python3 - "$target" <<'PY'
+import pathlib, sys
+
+path = pathlib.Path(sys.argv[1])
+try:
+    lines = path.read_text().splitlines()
+except FileNotFoundError:
+    raise SystemExit(0)
+out = []
+i = 0
+removed = 0
+while i < len(lines):
+    if lines[i].strip() == "EXTRA_ARGS=()":
+        j = i + 1
+        end = None
+        has_case = False
+        has_add = False
+        while j < len(lines) and j <= i + 40:
+            current = lines[j].strip()
+            if current.startswith('case " $* " in'):
+                has_case = True
+            if "EXTRA_ARGS+=(" in current:
+                has_add = True
+            if current.startswith("if [ ${#EXTRA_ARGS[@]} -gt 0 ]"):
+                end = j
+                break
+            j += 1
+        if end is not None and has_case and has_add:
+            i = end + 1
+            removed += 1
+            continue
+    out.append(lines[i])
+    i += 1
+if removed:
+    path.write_text("\n".join(out) + "\n")
+    print(f"[ok] Removed {removed} legacy flag block(s) from {path}")
+PY
+}
+
 find_steam_roots() {
   local candidates=(
     "${HOME}/.local/share/Steam"
@@ -140,6 +184,8 @@ patch_webhelper() {
     echo "[ok] Backup: $backup"
   fi
 
+  cleanup_legacy_patch "$target"
+
   if grep -Fq -- "$MARKER" "$target"; then
     echo "[ok] Flag normalization snippet already present in $(basename "$target")"
     return 0
@@ -182,6 +228,45 @@ roots=(
 for root in "${roots[@]}"; do
   target="$root/steamrt64/steamwebhelper.sh"
   [ -f "$target" ] || continue
+  # Remove legacy EXTRA_ARGS blocks from older plugin versions, even when the
+  # unified snippet is already present.
+  python3 - "$target" <<'PY'
+import pathlib, sys
+
+path = pathlib.Path(sys.argv[1])
+try:
+    lines = path.read_text().splitlines()
+except FileNotFoundError:
+    raise SystemExit(0)
+out = []
+i = 0
+removed = 0
+while i < len(lines):
+    if lines[i].strip() == "EXTRA_ARGS=()":
+        j = i + 1
+        end = None
+        has_case = False
+        has_add = False
+        while j < len(lines) and j <= i + 40:
+            current = lines[j].strip()
+            if current.startswith('case " $* " in'):
+                has_case = True
+            if "EXTRA_ARGS+=(" in current:
+                has_add = True
+            if current.startswith("if [ ${#EXTRA_ARGS[@]} -gt 0 ]"):
+                end = j
+                break
+            j += 1
+        if end is not None and has_case and has_add:
+            i = end + 1
+            removed += 1
+            continue
+    out.append(lines[i])
+    i += 1
+if removed:
+    path.write_text("\n".join(out) + "\n")
+    print(f"[SteamWebRTC] Removed {removed} legacy flag block(s) from {path}", file=sys.stderr)
+PY
   if grep -Fq -- "$MARKER" "$target"; then
     continue
   fi

@@ -8,10 +8,13 @@ import {
   joinRoom,
   replaceAudioTrackByDevice,
   replaceVideoTrackByDevice,
+  sendChatMessage,
+  setVoiceIsolationEnabled,
   startScreenShare,
   stopScreenShare,
 } from "./webrtcRoom";
-import { DEFAULT_WEB_CLIENT_BASE_URL, getLocalSteamDisplayName, getWebClientBaseUrl, playCallChime, sendDirectSteamMessage, sendInviteToFriend, setAllVideosamtalButtonsEnabled, setWebClientBaseUrl } from "./chatBridge";
+import { authorLabel, formatChatTime } from "./chatMessage";
+import { getLocalSteamDisplayName, getWebClientBaseUrl, playCallChime, sendDirectSteamMessage, sendInviteToFriend, setAllVideosamtalButtonsEnabled, setWebClientBaseUrl } from "./chatBridge";
 
 type TileKind = "camera" | "screen";
 type TileId = string;
@@ -29,6 +32,7 @@ interface TileRecord {
   menu: HTMLDivElement;
   volumeWrap: HTMLDivElement | null;
   displayName: string;
+  isGuest: boolean;
 }
 
 interface AudioMeter {
@@ -51,6 +55,17 @@ interface OverlayRuntime {
   callStartedAt: number;
   menuCloser: ((e: MouseEvent) => void) | null;
   miniChat: { wrap: HTMLDivElement; title: HTMLDivElement; input: HTMLInputElement; target: string } | null;
+  roomChat: {
+    wrap: HTMLDivElement;
+    list: HTMLDivElement;
+    input: HTMLInputElement;
+    send: HTMLButtonElement;
+    button: HTMLButtonElement;
+    badge: HTMLSpanElement;
+    unread: number;
+  } | null;
+  openRoomChat: (() => void) | null;
+  getState: (() => CallState | null) | null;
   localDisplayName: string;
   selectedSpeakerId: string;
   audioMeters: Map<string, AudioMeter>;
@@ -128,7 +143,7 @@ function setSignalBadge(doc: Document, badge: HTMLDivElement, bars: number, colo
 
 function tileId(peerId: string, kind: TileKind): TileId { return `${peerId}:${kind}`; }
 
-function createTile(doc: Document, id: TileId, peerId: string, kind: TileKind, name: string): TileRecord {
+function createTile(doc: Document, id: TileId, peerId: string, kind: TileKind, name: string, isGuest = false): TileRecord {
   const tile = el(doc, "div"); tile.setAttribute("data-tile-id", id);
   setStyles(tile, { position: "relative", backgroundColor: "#0e141b", borderRadius: "4px", overflow: "hidden", minHeight: "140px", aspectRatio: "16 / 9", border: "1px solid #2a475e", cursor: "pointer", transition: "box-shadow 120ms ease, border-color 120ms ease" });
   const video = el(doc, "video");
@@ -148,7 +163,7 @@ function createTile(doc: Document, id: TileId, peerId: string, kind: TileKind, n
   const menu = el(doc, "div");
   setStyles(menu, { position: "absolute", left: "8px", top: "8px", display: "none", flexDirection: "column", gap: "4px", backgroundColor: "rgba(20,28,38,0.96)", border: "1px solid #3d6c8f", borderRadius: "4px", padding: "6px", zIndex: "20", minWidth: "170px", boxShadow: "0 6px 18px rgba(0,0,0,0.5)" });
   tile.append(video, placeholder, nameBadge, signalBadge, mutedBadge, menu);
-  return { id, peerId, kind, tile, video, nameBadge, signalBadge, mutedBadge, placeholder, menu, volumeWrap: null, displayName: name };
+  return { id, peerId, kind, tile, video, nameBadge, signalBadge, mutedBadge, placeholder, menu, volumeWrap: null, displayName: name, isGuest };
 }
 
 async function applySinkId(video: HTMLVideoElement, sinkId: string): Promise<void> {
@@ -400,7 +415,7 @@ function rebindGridObserver(rt: OverlayRuntime): void {
   } catch { /* ignore */ }
 }
 
-function buildOverlay(doc: Document, roomId: string): { handle: OverlayHandle; hangupBtn: HTMLButtonElement; inviteBtn: HTMLButtonElement; roomBadge: HTMLButtonElement; timerEl: HTMLDivElement; header: HTMLDivElement; controls: HTMLDivElement; bodyEl: HTMLDivElement; title: HTMLDivElement; popoutBtn: HTMLButtonElement; minimizeBtn: HTMLButtonElement; micBtnMin: HTMLButtonElement; fullscreenBtn: HTMLButtonElement; } {
+function buildOverlay(doc: Document, roomId: string): { handle: OverlayHandle; hangupBtn: HTMLButtonElement; inviteBtn: HTMLButtonElement; roomBadge: HTMLButtonElement; timerEl: HTMLDivElement; header: HTMLDivElement; controls: HTMLDivElement; bodyEl: HTMLDivElement; title: HTMLDivElement; popoutBtn: HTMLButtonElement; minimizeBtn: HTMLButtonElement; micBtnMin: HTMLButtonElement; fullscreenBtn: HTMLButtonElement; voiceBtn: HTMLButtonElement; } {
   const root = el(doc, "div"); root.id = "steam-webrtc-overlay"; root.setAttribute("data-sw-root", "1");
   setStyles(root, { position: "fixed", right: "20px", bottom: "20px", width: "min(920px, calc(100vw - 40px))", maxHeight: "calc(100vh - 40px)", backgroundColor: "#171a21", border: "1px solid #2a475e", borderRadius: "6px", boxShadow: "0 12px 32px rgba(0,0,0,0.7)", zIndex: "2147483000", color: "#c7d5e0", fontFamily: '"Motiva Sans", Arial, sans-serif', overflow: "hidden", display: "flex", flexDirection: "column", boxSizing: "border-box" });
   const header = el(doc, "div");
@@ -414,6 +429,7 @@ function buildOverlay(doc: Document, roomId: string): { handle: OverlayHandle; h
   setStyles(timerEl, { fontSize: "11px", color: "#8f98a0", fontVariantNumeric: "tabular-nums", minWidth: "40px" });
   titleWrap.append(title, roomBadge, timerEl);
   const headerActions = el(doc, "div"); setStyles(headerActions, { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" });
+  headerActions.setAttribute("data-sw-header-actions", "1");
   const micBtnMin = makeButton(doc, "Mikrofon: PÅ", "#2a475e"); micBtnMin.style.display = "none";
   const inviteBtn = makeButton(doc, "Bjud in", "#2a475e"); inviteBtn.style.border = "1px solid #3d6c8f";
   const popoutBtn = makeButton(doc, "Eget fönster", "#2a475e"); popoutBtn.style.border = "1px solid #3d6c8f";
@@ -422,6 +438,7 @@ function buildOverlay(doc: Document, roomId: string): { handle: OverlayHandle; h
   const hangupBtn = makeButton(doc, "Lägg på", "#a33b3b"); hangupBtn.style.border = "1px solid #c94f4f"; hangupBtn.style.fontWeight = "700"; hangupBtn.style.padding = "6px 12px";
   headerActions.append(micBtnMin, inviteBtn, popoutBtn, minimizeBtn, fullscreenBtn, hangupBtn); header.append(titleWrap, headerActions);
   const body = el(doc, "div"); setStyles(body, { padding: "10px", display: "flex", flexDirection: "column", gap: "8px", overflow: "hidden", flex: "1 1 auto", minHeight: "0" });
+  body.setAttribute("data-sw-body", "1");
   const statusEl = el(doc, "div"); setStyles(statusEl, { fontSize: "12px", color: "#66c0f4", minHeight: "16px", flexShrink: "0" }); statusEl.textContent = "Initierar...";
   const noticeEl = el(doc, "div"); noticeEl.setAttribute("data-sw-notice", "1");
   setStyles(noticeEl, { display: "none", fontSize: "11px", color: "#f0c674", backgroundColor: "rgba(240,198,116,0.08)", border: "1px solid rgba(240,198,116,0.3)", padding: "6px 8px", borderRadius: "3px", flexShrink: "0", alignItems: "center", justifyContent: "space-between", gap: "8px" });
@@ -432,13 +449,14 @@ function buildOverlay(doc: Document, roomId: string): { handle: OverlayHandle; h
   noticeEl.appendChild(noticeClose);
   const videoGrid = el(doc, "div"); setStyles(videoGrid, { position: "relative", width: "100%", minHeight: "0", backgroundColor: "#0e141b", borderRadius: "4px", flex: "1 1 auto", overflow: "hidden" });
   const controls = el(doc, "div"); setStyles(controls, { display: "flex", gap: "8px", flexWrap: "nowrap", alignItems: "flex-end", overflowX: "auto", overflowY: "hidden", transition: "opacity 0.25s ease", flexShrink: "0", paddingBottom: "2px" });
+  const voiceBtn = makeButton(doc, "Röstisolering: PÅ", "#2a475e");
   const muteBtn = makeButton(doc, "Mikrofon: PÅ", "#2a475e");
   const cameraBtn = makeButton(doc, "Kamera: PÅ", "#2a475e");
   const screenBtn = makeButton(doc, "Dela skärm", "#2a475e");
   const micSel = makeSelect(doc, "Mikrofon"); const camSel = makeSelect(doc, "Kamera"); const speakerSel = makeSelect(doc, "Högtalare");
-  controls.append(muteBtn, cameraBtn, screenBtn, micSel.wrap, camSel.wrap, speakerSel.wrap);
+  controls.append(voiceBtn, muteBtn, cameraBtn, screenBtn, micSel.wrap, camSel.wrap, speakerSel.wrap);
   body.append(statusEl, noticeEl, videoGrid, controls); root.append(header, body);
-  return { handle: { root, statusEl, videoGrid, muteBtn, cameraBtn, screenBtn, fullscreenBtn, micSelect: micSel.select, camSelect: camSel.select, speakerSelect: speakerSel.select, noticeEl, destroy: () => root.remove() }, hangupBtn, inviteBtn, roomBadge, timerEl, header, controls, bodyEl: body, title, popoutBtn, minimizeBtn, micBtnMin, fullscreenBtn };
+  return { handle: { root, statusEl, videoGrid, muteBtn, cameraBtn, screenBtn, fullscreenBtn, micSelect: micSel.select, camSelect: camSel.select, speakerSelect: speakerSel.select, noticeEl, destroy: () => root.remove() }, hangupBtn, inviteBtn, roomBadge, timerEl, header, controls, bodyEl: body, title, popoutBtn, minimizeBtn, micBtnMin, fullscreenBtn, voiceBtn };
 }
 
 function addMenuButton(doc: Document, menu: HTMLDivElement, label: string, onClick: () => void): HTMLButtonElement {
@@ -462,7 +480,12 @@ function ensureMiniChat(rt: OverlayRuntime, doc: Document): { wrap: HTMLDivEleme
     const target = rt.miniChat?.target || ""; const msg = input.value.trim(); if (!target || !msg) return;
     send.disabled = true; status.textContent = `Skickar till ${target}...`;
     const ok = await sendDirectSteamMessage(target, msg); send.disabled = false;
-    if (ok) { input.value = ""; status.textContent = `Skickat till ${target}.`; } else { status.textContent = `Kunde inte skicka till ${target}. Öppna chatten manuellt och försök igen.`; }
+    if (ok) { input.value = ""; status.textContent = `Skickat till ${target}.`; }
+    else {
+      // Browser guests have no Steam chat target: fall back to the in-room chat.
+      status.textContent = "Direktmeddelande gick inte. Öppnar rumschatten.";
+      rt.openRoomChat?.();
+    }
   };
   send.onclick = (e) => { e.preventDefault(); e.stopPropagation(); void doSend(); };
   input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); void doSend(); } });
@@ -471,6 +494,98 @@ function ensureMiniChat(rt: OverlayRuntime, doc: Document): { wrap: HTMLDivEleme
 }
 function openMiniChat(rt: OverlayRuntime, targetName: string): void {
   const mc = ensureMiniChat(rt, rt.win.document); mc.target = targetName; mc.title.textContent = `Chatta med ${targetName}`; mc.wrap.style.display = "flex"; mc.input.focus();
+}
+
+function updateChatBadge(chat: NonNullable<OverlayRuntime["roomChat"]>): void {
+  const count = chat.unread;
+  chat.badge.textContent = count > 99 ? "99+" : String(count);
+  chat.badge.style.display = count > 0 ? "inline-block" : "none";
+  chat.button.title = count > 0 ? `Rumschatt (${count} nya)` : "Rumschatt";
+}
+
+function appendChatRow(rt: OverlayRuntime, message: { senderId: string; senderName: string; text: string; timestamp: number }, localPeerId: string | null): void {
+  const chat = rt.roomChat; if (!chat) return;
+  const doc = rt.win.document;
+  const row = el(doc, "div");
+  setStyles(row, { display: "flex", flexDirection: "column", gap: "2px", padding: "4px 6px", borderRadius: "3px", backgroundColor: message.senderId === localPeerId ? "rgba(102,192,244,0.08)" : "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.05)" });
+  const meta = el(doc, "div");
+  setStyles(meta, { display: "flex", justifyContent: "space-between", gap: "8px", fontSize: "10px", color: "#8f98a0" });
+  const author = el(doc, "span"); author.textContent = authorLabel(message, localPeerId);
+  setStyles(author, { color: message.senderId === localPeerId ? "#66c0f4" : "#c7d5e0", fontWeight: "600", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+  const time = el(doc, "span"); time.textContent = formatChatTime(message.timestamp); time.style.flex = "0 0 auto";
+  meta.append(author, time);
+  const text = el(doc, "div"); text.textContent = message.text;
+  setStyles(text, { fontSize: "12px", color: "#dce6ee", whiteSpace: "pre-wrap", overflowWrap: "anywhere" });
+  row.append(meta, text); chat.list.appendChild(row);
+  while (chat.list.children.length > 300) chat.list.firstElementChild?.remove();
+  chat.list.scrollTop = chat.list.scrollHeight;
+}
+
+function openRoomChat(rt: OverlayRuntime): void {
+  const chat = rt.roomChat; if (!chat) return;
+  chat.wrap.style.display = "flex";
+  chat.unread = 0; updateChatBadge(chat);
+  chat.list.scrollTop = chat.list.scrollHeight;
+  rt.win.setTimeout(() => chat.input.focus(), 0);
+}
+
+function closeRoomChat(rt: OverlayRuntime): void {
+  if (rt.roomChat) rt.roomChat.wrap.style.display = "none";
+}
+
+function ensureRoomChat(rt: OverlayRuntime, doc: Document): NonNullable<OverlayRuntime["roomChat"]> {
+  if (rt.roomChat) return rt.roomChat;
+
+  const button = makeButton(doc, "Rumschatt", "#2a475e");
+  setStyles(button, { position: "relative", border: "1px solid #3d6c8f" });
+  const badge = el(doc, "span");
+  setStyles(badge, { display: "none", minWidth: "16px", height: "16px", lineHeight: "16px", padding: "0 4px", borderRadius: "8px", backgroundColor: "#c94f4f", color: "#fff", fontSize: "9px", fontWeight: "700", position: "absolute", top: "-6px", right: "-6px", textAlign: "center", boxShadow: "0 1px 4px rgba(0,0,0,0.6)" });
+  button.appendChild(badge);
+
+  const wrap = el(doc, "div");
+  setStyles(wrap, { display: "none", flexDirection: "column", gap: "6px", borderTop: "1px solid #2a475e", backgroundColor: "#141a21", maxHeight: "220px", flex: "0 0 auto", minHeight: "0" });
+  const head = el(doc, "div");
+  setStyles(head, { display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", padding: "6px 8px 0" });
+  const title = el(doc, "div"); title.textContent = "Rumschatt"; setStyles(title, { fontSize: "11px", color: "#c7d5e0", fontWeight: "600" });
+  const close = makeButton(doc, "Stäng", "#3a3f46"); close.onclick = (e) => { e.preventDefault(); e.stopPropagation(); closeRoomChat(rt); };
+  head.append(title, close);
+
+  const list = el(doc, "div");
+  setStyles(list, { display: "flex", flexDirection: "column", gap: "4px", overflowY: "auto", minHeight: "60px", maxHeight: "150px", padding: "0 8px" });
+
+  const inputRow = el(doc, "div");
+  setStyles(inputRow, { display: "flex", gap: "6px", alignItems: "center", padding: "0 8px 8px" });
+  const input = el(doc, "input"); input.type = "text"; input.placeholder = "Skriv till alla i rummet..."; input.maxLength = 500;
+  setStyles(input, { flex: "1 1 auto", minWidth: "0", backgroundColor: "#1b2838", color: "#c7d5e0", border: "1px solid #3d6c8f", borderRadius: "3px", padding: "6px 8px", fontSize: "12px", fontFamily: '"Motiva Sans", Arial, sans-serif' });
+  const send = makeButton(doc, "Skicka", "#2a475e");
+  const status = el(doc, "div"); setStyles(status, { fontSize: "10px", color: "#8f98a0", minHeight: "12px", padding: "0 8px 4px" });
+
+  const doSend = (): void => {
+    const state = rt.getState?.() || null;
+    if (!state) { status.textContent = "Inte ansluten till rummet än."; return; }
+    const msg = sendChatMessage(state, input.value);
+    if (!msg) { status.textContent = "Skriv ett meddelande först (max 500 tecken)."; return; }
+    input.value = ""; status.textContent = "";
+  };
+  send.onclick = (e) => { e.preventDefault(); e.stopPropagation(); doSend(); };
+  input.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); e.stopPropagation(); doSend(); } });
+
+  inputRow.append(input, send);
+  wrap.append(head, list, inputRow, status);
+
+  const actions = rt.handle.root.querySelector("[data-sw-header-actions]") as HTMLElement | null;
+  if (actions) actions.insertBefore(button, actions.firstChild); else rt.handle.root.appendChild(button);
+  const body = rt.handle.root.querySelector("[data-sw-body]") as HTMLElement | null;
+  (body || rt.handle.root).appendChild(wrap);
+
+  button.onclick = (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (wrap.style.display === "flex") closeRoomChat(rt); else openRoomChat(rt);
+  };
+
+  rt.roomChat = { wrap, list, input, send, button, badge, unread: 0 };
+  updateChatBadge(rt.roomChat);
+  return rt.roomChat;
 }
 
 function closeAllMenus(rt: OverlayRuntime): void { for (const t of rt.tiles.values()) t.menu.style.display = "none"; }
@@ -499,7 +614,12 @@ function setupTileMenu(rt: OverlayRuntime, rec: TileRecord): void {
       for (const t of rt.tiles.values()) { if (t.peerId !== rec.peerId) continue; t.video.muted = muted; t.mutedBadge.style.display = muted ? "block" : "none"; }
     });
     addVolumeControl(doc, menu, rec);
-    addMenuButton(doc, menu, "Chatta", () => openMiniChat(rt, rec.displayName.replace(/ \(skärm\)$/, "")));
+    const chatName = rec.displayName.replace(/ \(skärm\)$/, "");
+    if (rec.isGuest) {
+      addMenuButton(doc, menu, "Chatta i rummet", () => openRoomChat(rt));
+    } else {
+      addMenuButton(doc, menu, "Chatta", () => openMiniChat(rt, chatName));
+    }
   }
   rec.tile.onclick = (e) => {
     const target = e.target as HTMLElement; if (target.closest("button,select,input")) return;
@@ -726,7 +846,8 @@ function openInvitePopover(rt: OverlayRuntime, anchor: HTMLElement, roomId: stri
 
   const urlRow = el(doc, "div"); setStyles(urlRow, { display: "flex", gap: "6px", alignItems: "center" });
   const urlInput = el(doc, "input"); urlInput.type = "text"; urlInput.value = getWebClientBaseUrl(rt.win);
-  urlInput.placeholder = DEFAULT_WEB_CLIENT_BASE_URL;
+  urlInput.placeholder = "https://din-server.example/steam-webrtc-video/";
+  urlInput.title = "Adress till din publicerade webbgäst (docs/index.html). Lämna tom för att bara bjuda in Steam-vänner.";
   setStyles(urlInput, { flex: "1 1 auto", minWidth: "0", boxSizing: "border-box", backgroundColor: "#101822", color: "#c7d5e0", border: "1px solid #3d6c8f", borderRadius: "3px", padding: "6px 8px", fontSize: "11px" });
   const saveUrlBtn = makeButton(doc, "Spara", "#3a3f46"); saveUrlBtn.style.padding = "5px 8px";
   urlRow.append(urlInput, saveUrlBtn);
@@ -753,6 +874,11 @@ function openInvitePopover(rt: OverlayRuntime, anchor: HTMLElement, roomId: stri
     e.preventDefault(); e.stopPropagation();
     const base = setWebClientBaseUrl(rt.win, urlInput.value);
     urlInput.value = base;
+    if (!base) {
+      status.style.color = "#e06c75";
+      status.textContent = "Ange din publicerade webbgäst-URL först (t.ex. https://din-server/steam-webrtc-video/).";
+      return;
+    }
     const link = `${base.replace(/\/+$/, "")}/#${roomId}`;
     const ok = await copyText(rt.win, link);
     status.style.color = ok ? "#8f98a0" : "#e06c75";
@@ -809,7 +935,7 @@ export async function openCallOverlay(
   }
   setAllVideosamtalButtonsEnabled(false);
 
-  const { handle, hangupBtn, inviteBtn, roomBadge, timerEl, header, controls, bodyEl, title, popoutBtn, minimizeBtn, micBtnMin, fullscreenBtn } = buildOverlay(doc, roomId);
+  const { handle, hangupBtn, inviteBtn, roomBadge, timerEl, header, controls, bodyEl, title, popoutBtn, minimizeBtn, micBtnMin, fullscreenBtn, voiceBtn } = buildOverlay(doc, roomId);
   const noticeText = handle.noticeEl.querySelector("[data-sw-notice-text]") as HTMLDivElement | null;
   const setNotice = (msg: string | null) => {
     const text = (msg || "").trim();
@@ -823,7 +949,11 @@ export async function openCallOverlay(
     handle, win, roomId, tiles: new Map(), spotlightId: null, fullscreen: false, minimized: false, statsTimer: null, callTimer: null, callStartedAt: Date.now(),
     menuCloser: null, miniChat: null, localDisplayName, selectedSpeakerId: "", audioMeters: new Map(), activeSpeakerPeerId: null,
     idleTimer: null, controlsVisible: true, keyHandler: null, fsHandler: null, webkitFsHandler: null, invitePopover: null, invitedFriends: new Set(), gridObserver: null, resizeHandler: null, deviceChangeHandler: null,
+    roomChat: null, openRoomChat: null, getState: null,
   };
+
+  ensureRoomChat(rt, doc);
+  rt.openRoomChat = () => openRoomChat(rt);
 
   rt.menuCloser = (e: MouseEvent) => { const target = e.target as HTMLElement | null; if (!target || target.closest("[data-tile-id]") || target.closest("button,input,select")) return; closeAllMenus(rt); };
   doc.addEventListener("click", rt.menuCloser, true);
@@ -837,6 +967,7 @@ export async function openCallOverlay(
   let popoutWin: PopupWindow | null = null;
   let dockedStyleSnapshot = "";
   let miniChatWasOpen = false;
+  let roomChatWasOpen = false;
   let popoutUnlock: (() => void) | null = null;
   let popoutDockHandler: (() => void) | null = null;
 
@@ -855,6 +986,7 @@ export async function openCallOverlay(
       dockedStyleSnapshot = handle.root.getAttribute("style") || "";
       bodyEl.style.display = "none";
       if (rt.miniChat) { miniChatWasOpen = rt.miniChat.wrap.style.display === "flex"; rt.miniChat.wrap.style.display = "none"; }
+      if (rt.roomChat) { roomChatWasOpen = rt.roomChat.wrap.style.display === "flex"; rt.roomChat.wrap.style.display = "none"; }
       title.style.display = "none";
       inviteBtn.style.display = "none";
       fullscreenBtn.style.display = "none";
@@ -867,6 +999,7 @@ export async function openCallOverlay(
       if (dockedStyleSnapshot) { handle.root.setAttribute("style", dockedStyleSnapshot); dockedStyleSnapshot = ""; }
       bodyEl.style.display = "flex";
       if (rt.miniChat) rt.miniChat.wrap.style.display = miniChatWasOpen ? "flex" : "none";
+      if (rt.roomChat) rt.roomChat.wrap.style.display = roomChatWasOpen ? "flex" : "none";
       title.style.display = "";
       inviteBtn.style.display = "";
       fullscreenBtn.style.display = "";
@@ -893,10 +1026,41 @@ export async function openCallOverlay(
     layoutTiles(rt);
   };
 
+  const openStandaloneWindow = (): Window | null => {
+    // Steam's CEF can refuse window.open() from a chat popup (returns null) and
+    // may reject the `popup=yes` token. Try the chat window first, then its
+    // opener / SharedJSContext, with `about:blank` (same-origin, st-able).
+    const candidates: Window[] = [];
+    const seen = new Set<Window>();
+    const add = (candidate: Window | null | undefined): void => {
+      if (!candidate || seen.has(candidate)) return;
+      seen.add(candidate); candidates.push(candidate);
+    };
+    try { add(win); } catch { /* ignore */ }
+    try { add(win.opener as Window | null); } catch { /* ignore */ }
+    try { add(win.parent); } catch { /* ignore */ }
+    try { add(win.top); } catch { /* ignore */ }
+    try { if (typeof window !== "undefined") add(window); } catch { /* ignore */ }
+
+    const features = "width=980,height=700,resizable=yes,scrollbars=no,left=80,top=80";
+    for (const context of candidates) {
+      for (const url of ["about:blank", ""]) {
+        let popup: Window | null = null;
+        try { popup = context.open(url, "SteamWebRTCCall", features); } catch { popup = null; }
+        if (!popup) continue;
+        let accessibleDoc: Document | null = null;
+        try { accessibleDoc = popup.document; } catch { accessibleDoc = null; }
+        if (accessibleDoc) return popup;
+        // A cross-origin/opaque popup was created but cannot be adopted.
+        try { popup.close(); } catch { /* ignore */ }
+      }
+    }
+    return null;
+  };
+
   const doPopOut = (): boolean => {
     if (popoutWin) return true;
-    let popup: Window | null = null;
-    try { popup = win.open("", "SteamWebRTCCall", "popup=yes,width=980,height=700,resizable=yes,scrollbars=no"); } catch { popup = null; }
+    const popup = openStandaloneWindow();
     if (!popup || !popup.document) return false;
     popoutWin = popup as PopupWindow;
     if (rt.minimized) setMinimized(false);
@@ -1014,6 +1178,34 @@ export async function openCallOverlay(
 
   let currentState: CallState | null = null;
   const getCurrentState = () => currentState;
+  rt.getState = getCurrentState;
+
+  const syncVoiceBtn = (): void => {
+    const on = !!currentState?.voiceIsolationEnabled;
+    voiceBtn.textContent = `Röstisolering: ${on ? "PÅ" : "AV"}`;
+    voiceBtn.style.backgroundColor = on ? "#2a475e" : "#6b4f1d";
+    voiceBtn.title = on
+      ? "Röstisolering är på (brusreducering, högpass, närvarotopp och brusgrind)."
+      : "Röstisolering är av – rå mikrofonsignal skickas.";
+  };
+  syncVoiceBtn();
+  voiceBtn.onclick = async (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (!currentState) return;
+    const target = !currentState.voiceIsolationEnabled;
+    try {
+      const active = await setVoiceIsolationEnabled(currentState, target, win);
+      syncVoiceBtn();
+      if (target && !active) setNotice("Röstisolering kunde inte aktiveras (Web Audio saknas i denna miljö). Rå mikrofon används.");
+      else if (target) handle.statusEl.textContent = "Röstisolering aktiverad.";
+      else handle.statusEl.textContent = "Röstisolering avstängd.";
+      handle.statusEl.style.color = "#66c0f4";
+    } catch (err) {
+      const e2 = err as { name?: string; message?: string } | null;
+      setNotice(`Röstisolering: ${e2?.name || "Error"}: ${e2?.message || String(err)}`);
+    }
+  };
+
   startStatsPolling(rt, getCurrentState);
   startCallTimer(rt, timerEl);
 
@@ -1072,8 +1264,10 @@ export async function openCallOverlay(
   const ensureRemoteTile = (peerId: string, kind: TileKind, displayName: string): TileRecord => {
     const id = tileId(peerId, kind); const existingTile = rt.tiles.get(id);
     const name = displayName + (kind === "screen" ? " (skärm)" : "");
-    if (existingTile) { existingTile.displayName = name; existingTile.nameBadge.textContent = name; return existingTile; }
-    const rec = createTile(doc, id, peerId, kind, name);
+    const participant = currentState?.participants.get(peerId);
+    const isGuest = participant?.isGuest === true;
+    if (existingTile) { existingTile.displayName = name; existingTile.nameBadge.textContent = name; existingTile.isGuest = isGuest; setupTileMenu(rt, existingTile); return existingTile; }
+    const rec = createTile(doc, id, peerId, kind, name, isGuest);
     rec.placeholder.textContent = kind === "screen" ? "Väntar på skärm..." : "Väntar på video...";
     setupTileMenu(rt, rec);
     rt.tiles.set(id, rec); layoutTiles(rt); return rec;
@@ -1098,6 +1292,13 @@ export async function openCallOverlay(
           if (!ev.isError && (ev.message.includes("Ansluten") || ev.message.includes("I rum"))) { handle.statusEl.textContent = countNow > 1 ? `Ansluten (${countNow} deltagare)` : ev.message; }
         } else if (ev.type === "media-note") {
           setNotice(ev.message);
+        } else if (ev.type === "chat-message") {
+          const localPeerId = currentState?.localPeer?.id || null;
+          appendChatRow(rt, ev.message, localPeerId);
+          const chat = rt.roomChat;
+          if (chat && chat.wrap.style.display !== "flex" && ev.message.senderId !== localPeerId) {
+            chat.unread += 1; updateChatBadge(chat);
+          }
         } else if (ev.type === "local-stream") {
           const rec = rt.tiles.get(tileId("local", "camera")); if (rec) attachStreamToVideo(win, rec, ev.stream, true, rt.selectedSpeakerId);
           ensureAudioMeter(rt, "local", ev.stream);
@@ -1138,7 +1339,12 @@ export async function openCallOverlay(
           if (state) {
             for (const [peerId, p] of state.participants.entries()) {
               for (const kind of ["camera", "screen"] as TileKind[]) {
-                const rec = rt.tiles.get(tileId(peerId, kind)); if (rec) { rec.displayName = p.displayName + (kind === "screen" ? " (skärm)" : ""); rec.nameBadge.textContent = rec.displayName; }
+                const rec = rt.tiles.get(tileId(peerId, kind));
+                if (rec) {
+                  rec.displayName = p.displayName + (kind === "screen" ? " (skärm)" : "");
+                  rec.nameBadge.textContent = rec.displayName;
+                  if (rec.isGuest !== p.isGuest) { rec.isGuest = p.isGuest; setupTileMenu(rt, rec); }
+                }
               }
             }
           }
@@ -1154,6 +1360,7 @@ export async function openCallOverlay(
 
     // Make local meter available once local stream exists
     if (currentState?.localStream) ensureAudioMeter(rt, "local", currentState.localStream);
+    syncVoiceBtn();
 
     // Active speaker poll
     const speakerTimer = win.setInterval(() => updateActiveSpeaker(rt), 250);

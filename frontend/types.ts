@@ -1,11 +1,15 @@
 import type Peer from "peerjs";
 import type { DataConnection, MediaConnection } from "peerjs";
+import type { VoiceIsolationProcessor } from "./audioFilter";
+import type { ChatMessage } from "./chatMessage";
 
 export type StreamKind = "camera" | "screen";
 
 export interface ParticipantInfo {
   peerId: string;
   displayName: string;
+  /** True for zero-install browser guests (webview/index.html). */
+  isGuest?: boolean;
 }
 
 export interface RoomParticipant {
@@ -19,6 +23,7 @@ export interface RoomParticipant {
   dataConn: DataConnection | null;
   audioMuted: boolean;
   videoMuted: boolean;
+  isGuest: boolean;
 }
 
 export interface CallState {
@@ -36,6 +41,13 @@ export interface CallState {
   intentionalHangup: boolean;
   takeoverTimer: number | null;
   opts?: JoinRoomOptions;
+  /** Raw (unprocessed) microphone track owned by the room. */
+  rawAudioTrack: MediaStreamTrack | null;
+  /** Active outgoing voice-isolation graph, when enabled and supported. */
+  voiceIsolation: VoiceIsolationProcessor | null;
+  voiceIsolationEnabled: boolean;
+  /** Deduplicates chat packets delivered both directly and via coordinator relay. */
+  seenChatIds: Set<string>;
 }
 
 export interface WinContext {
@@ -79,6 +91,7 @@ export type RoomEvent =
   | { type: "remote-stream"; peerId: string; stream: MediaStream | null; kind: StreamKind }
   | { type: "remote-left"; peerId: string }
   | { type: "media-note"; message: string }
+  | { type: "chat-message"; message: ChatMessage }
   | { type: "closed" };
 
 export type RoomEventHandler = (event: RoomEvent) => void;
