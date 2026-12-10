@@ -143,6 +143,85 @@ export function clampOverlayGeometry(geom: OverlayGeometry, viewport: ViewportSi
   return { left, top, width: clampedWidth, height: clampedHeight };
 }
 
+export type ResizeMode = "e" | "s" | "w" | "n" | "se" | "sw" | "ne" | "nw";
+
+/**
+ * Computes the target screen position of a popped-out OS window while the user
+ * drags its header. The window starts at (startScreenX, startScreenY) when the
+ * pointer is at (startClientX, startClientY); every pointer delta translates the
+ * window 1:1, so the window follows the cursor regardless of WM clamping.
+ */
+export function computePopupMove(
+  startScreenX: number,
+  startScreenY: number,
+  startClientX: number,
+  startClientY: number,
+  clientX: number,
+  clientY: number
+): { screenX: number; screenY: number } {
+  const sx = Number.isFinite(startScreenX) ? startScreenX : 0;
+  const sy = Number.isFinite(startScreenY) ? startScreenY : 0;
+  const dx = Number.isFinite(clientX) ? clientX - startClientX : 0;
+  const dy = Number.isFinite(clientY) ? clientY - startClientY : 0;
+  return { screenX: sx + dx, screenY: sy + dy };
+}
+
+/**
+ * Computes the new outer geometry of a popped-out OS window for a resize drag.
+ * `start` is the window geometry at mousedown; dx/dy are pointer deltas since
+ * then. West/north edges anchor the opposite edge (the window grows away from
+ * the fixed edge) and the result never shrinks below the overlay minimums.
+ */
+export function computePopupResize(start: OverlayGeometry, mode: ResizeMode, dx: number, dy: number): OverlayGeometry {
+  const safeDx = Number.isFinite(dx) ? dx : 0;
+  const safeDy = Number.isFinite(dy) ? dy : 0;
+  const startWidth = Number.isFinite(start.width) ? start.width : OVERLAY_MIN_WIDTH;
+  const startHeight = Number.isFinite(start.height) ? start.height : OVERLAY_MIN_HEIGHT;
+  const startLeft = Number.isFinite(start.left) ? start.left : 0;
+  const startTop = Number.isFinite(start.top) ? start.top : 0;
+
+  let left = startLeft;
+  let top = startTop;
+  let width = startWidth;
+  let height = startHeight;
+
+  if (mode === "e" || mode === "se" || mode === "ne") width = startWidth + safeDx;
+  if (mode === "w" || mode === "sw" || mode === "nw") { left = startLeft + safeDx; width = startWidth - safeDx; }
+  if (mode === "s" || mode === "se" || mode === "sw") height = startHeight + safeDy;
+  if (mode === "n" || mode === "ne" || mode === "nw") { top = startTop + safeDy; height = startHeight - safeDy; }
+
+  if (width < OVERLAY_MIN_WIDTH) {
+    // Keep the edge opposite the dragged one fixed while clamping the size.
+    if (mode === "w" || mode === "sw" || mode === "nw") left = startLeft + startWidth - OVERLAY_MIN_WIDTH;
+    width = OVERLAY_MIN_WIDTH;
+  }
+  if (height < OVERLAY_MIN_HEIGHT) {
+    if (mode === "n" || mode === "ne" || mode === "nw") top = startTop + startHeight - OVERLAY_MIN_HEIGHT;
+    height = OVERLAY_MIN_HEIGHT;
+  }
+  return { left, top, width, height };
+}
+
+export interface CallLivenessInfo {
+  hasCallState: boolean;
+  hasOverlayCleanup: boolean;
+  /** True when the overlay root element is attached to a live document. */
+  overlayConnected: boolean;
+  /** True when the underlying room/peer was destroyed behind our back. */
+  roomDestroyed: boolean;
+}
+
+/**
+ * True when background call state exists but the UI is gone or the room is
+ * dead — i.e. the state is stale and must be auto-cleaned so a new call can
+ * start immediately. Live state (connected overlay, room intact) is never stale.
+ */
+export function isStaleCallState(info: CallLivenessInfo): boolean {
+  if (!info.hasCallState && !info.hasOverlayCleanup) return false;
+  if (info.roomDestroyed) return true;
+  return !info.overlayConnected;
+}
+
 export interface GridLayout { columns: number; rows: number }
 export function computeGridLayout(count: number, width: number, height: number): GridLayout {
   const safeCount = Number.isFinite(count) ? count : 1;

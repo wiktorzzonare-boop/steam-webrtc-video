@@ -56,6 +56,10 @@ export interface WinContext {
   attached: boolean;
   chatIdentifier: string;
   overlayCleanup?: (() => void) | null;
+  /** Live overlay root element, wherever it is currently mounted (chat doc or pop-out doc). */
+  overlayRoot?: HTMLElement | null;
+  /** True while the overlay lives in a standalone pop-out window. */
+  isPoppedOut?: boolean;
   attachedAt: number;
   suppressInviteAlertsUntil: number;
   processedInviteSigs: Set<string>;

@@ -1,7 +1,7 @@
 import type { PopupWindow } from "./types";
 import { getWinContext } from "./state";
 import { injectChatControls, markHistoricalInvites, scanIncomingInvites, setVideosamtalButtonsEnabled } from "./chatBridge";
-import { closeCallOverlay } from "./callOverlay";
+import { closeCallOverlay, recoverStaleCallState } from "./callOverlay";
 
 function getPopupName(popup: unknown, win: PopupWindow): string {
   const p = popup as Record<string, unknown> | null;
@@ -45,6 +45,8 @@ function attachToChatPopup(popup: unknown): void {
 
     injectChatControls(doc, popupName);
     scanIncomingInvites(doc, popupName);
+    // Auto-clean stale call state so the Videosamtal button never stays locked.
+    recoverStaleCallState(win);
     setVideosamtalButtonsEnabled(win, !(ctx.callState || ctx.overlayCleanup));
 
     if (!ctx.observer && doc.body) {
@@ -54,6 +56,7 @@ function attachToChatPopup(popup: unknown): void {
         if (!doc.body?.isConnected) return;
         injectChatControls(doc, popupName);
         scanIncomingInvites(doc, popupName);
+        recoverStaleCallState(win);
         setVideosamtalButtonsEnabled(win, !(ctx.callState || ctx.overlayCleanup));
       };
       ctx.observer = new win.MutationObserver(() => {

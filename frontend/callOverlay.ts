@@ -1,6 +1,14 @@
 import type { CallState, OverlayHandle, PopupWindow } from "./types";
 import { getWinContext } from "./state";
-import { clampOverlayGeometry, computeGridLayout as computeGridLayoutPure, type OverlayGeometry } from "./roomLogic";
+import {
+  clampOverlayGeometry,
+  computeGridLayout as computeGridLayoutPure,
+  computePopupMove,
+  computePopupResize,
+  isStaleCallState,
+  type OverlayGeometry,
+  type ResizeMode,
+} from "./roomLogic";
 import {
   enumerateMediaDevices,
   getPrimaryPeerConnectionForParticipant,
@@ -50,6 +58,8 @@ interface OverlayRuntime {
   spotlightId: TileId | null;
   fullscreen: boolean;
   minimized: boolean;
+  /** Default video fit for all tiles: "contain" letterboxes, "cover" crops to fill. */
+  videoFit: "contain" | "cover";
   statsTimer: number | null;
   callTimer: number | null;
   callStartedAt: number;
@@ -149,7 +159,7 @@ function createTile(doc: Document, id: TileId, peerId: string, kind: TileKind, n
   const video = el(doc, "video");
   video.autoplay = true; video.playsInline = true; video.muted = peerId === "local"; video.defaultMuted = peerId === "local";
   const isLocalCam = peerId === "local" && kind === "camera";
-  setStyles(video, { width: "100%", height: "100%", objectFit: kind === "screen" ? "contain" : "cover", display: "block", backgroundColor: "#0e141b", transform: isLocalCam ? "scaleX(-1)" : "none" });
+  setStyles(video, { width: "100%", height: "100%", objectFit: "contain", display: "block", backgroundColor: "#0b0f14", transform: isLocalCam ? "scaleX(-1)" : "none" });
   const placeholder = el(doc, "div");
   setStyles(placeholder, { position: "absolute", inset: "0", display: "flex", alignItems: "center", justifyContent: "center", color: "#8f98a0", fontSize: "12px", fontFamily: '"Motiva Sans", Arial, sans-serif', pointerEvents: "none", padding: "8px", textAlign: "center" });
   placeholder.textContent = peerId === "local" ? (kind === "screen" ? "Din skärm" : "Ingen kamerabild") : "Väntar på video...";
@@ -254,7 +264,13 @@ function computeGridLayout(count: number, width: number, height: number): { colu
 function layoutTiles(rt: OverlayRuntime): void {
   const all = Array.from(rt.tiles.values());
   const grid = rt.handle.videoGrid;
-  for (const t of all) t.tile.style.display = "block";
+  for (const t of all) {
+    t.tile.style.display = "block";
+    // Fit mode is global (Anpassa/Fyll toggle); keep every tile in sync.
+    t.video.style.objectFit = rt.videoFit;
+    const cam = t.peerId === "local" && t.kind === "camera";
+    t.video.style.transform = cam ? "scaleX(-1)" : "none";
+  }
 
   if (rt.spotlightId && rt.tiles.has(rt.spotlightId)) {
     const spotlight = rt.tiles.get(rt.spotlightId)!;
@@ -280,20 +296,38 @@ function layoutTiles(rt: OverlayRuntime): void {
   const { columns, rows } = computeGridLayout(all.length || 1, rect.width || 640, rect.height || 360);
   setStyles(grid, { display: "grid", gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`, gap: "8px", position: "relative", height: "100%", alignItems: "stretch" });
   for (const t of all) {
-    const cam = t.peerId === "local" && t.kind === "camera";
     setStyles(t.tile, { position: "relative", width: "100%", height: "100%", minHeight: "0", aspectRatio: "auto", border: "1px solid #2a475e" });
-    t.video.style.objectFit = t.kind === "screen" ? "contain" : "cover";
-    t.video.style.transform = cam ? "scaleX(-1)" : "none";
   }
 }
 
-function makeDraggable(win: PopupWindow, root: HTMLDivElement, handle: HTMLElement, isBlocked: () => boolean): void {
-  let dragging = false; let offsetX = 0; let offsetY = 0;
+/**
+ * Makes the overlay header draggable. Docked: moves the root via CSS, clamped
+ * to the viewport. Popped out: moves the actual OS popup window with moveBy so
+ * the drag works on Wayland/X11 (CSS left/top has no effect there because the
+ * root is pinned to the popup viewport).
+ */
+function makeDraggable(win: PopupWindow, root: HTMLDivElement, handle: HTMLElement, isBlocked: () => boolean, getPopupWin: () => PopupWindow | null): void {
+  let dragging = false;
+  let listenWin: Window | null = null;
+  let startClientX = 0; let startClientY = 0;
+  let startScreenX = 0; let startScreenY = 0;
+  let startLeft = 0; let startTop = 0;
+
   const onMove = (e: MouseEvent) => {
     if (!dragging || isBlocked()) return;
+    const pw = getPopupWin();
+    if (pw) {
+      // Move the OS popup window itself; deltas are computed from the mousedown
+      // anchor so the window tracks the cursor 1:1 even if the WM clamps moves.
+      const target = computePopupMove(startScreenX, startScreenY, startClientX, startClientY, e.clientX, e.clientY);
+      const dx = target.screenX - pw.screenX;
+      const dy = target.screenY - pw.screenY;
+      if (dx !== 0 || dy !== 0) { try { pw.moveBy(dx, dy); } catch { /* ignore */ } }
+      return;
+    }
     const geom = clampOverlayGeometry({
-      left: e.clientX - offsetX,
-      top: e.clientY - offsetY,
+      left: startLeft + (e.clientX - startClientX),
+      top: startTop + (e.clientY - startClientY),
       width: root.offsetWidth,
       height: root.offsetHeight,
     }, { width: win.innerWidth, height: win.innerHeight });
@@ -301,32 +335,61 @@ function makeDraggable(win: PopupWindow, root: HTMLDivElement, handle: HTMLEleme
     root.style.top = `${geom.top}px`;
     root.style.right = "auto"; root.style.bottom = "auto";
   };
-  const onUp = () => { dragging = false; win.removeEventListener("mousemove", onMove); win.removeEventListener("mouseup", onUp); };
+  const onUp = () => {
+    dragging = false;
+    if (listenWin) { listenWin.removeEventListener("mousemove", onMove); listenWin.removeEventListener("mouseup", onUp); listenWin = null; }
+  };
   handle.addEventListener("mousedown", (e: MouseEvent) => {
     if (isBlocked() || (e.target as HTMLElement).closest("button,input,select")) return;
-    dragging = true; const rect = root.getBoundingClientRect(); offsetX = e.clientX - rect.left; offsetY = e.clientY - rect.top;
-    win.addEventListener("mousemove", onMove); win.addEventListener("mouseup", onUp);
+    dragging = true;
+    startClientX = e.clientX; startClientY = e.clientY;
+    const pw = getPopupWin();
+    if (pw) {
+      startScreenX = pw.screenX; startScreenY = pw.screenY;
+      listenWin = pw;
+    } else {
+      const rect = root.getBoundingClientRect();
+      startLeft = rect.left; startTop = rect.top;
+      listenWin = win;
+    }
+    listenWin.addEventListener("mousemove", onMove);
+    listenWin.addEventListener("mouseup", onUp);
   });
 }
 
-type ResizeMode = "e" | "s" | "w" | "n" | "se" | "sw" | "ne" | "nw";
-
 /**
- * Adds edge + corner resize handles to the docked overlay. Dimensions and
+ * Adds edge + corner resize handles to the overlay. Docked: dimensions and
  * position are clamped through clampOverlayGeometry (min 360x260, never
- * off-screen). Handles are hidden while fullscreen / popped out / minimized.
+ * off-screen). Popped out: all 8 handles resize/reposition the OS popup window
+ * via moveTo/resizeTo (min 360x260). Handles are hidden while fullscreen /
+ * minimized.
  */
-function makeResizable(win: PopupWindow, root: HTMLDivElement, isBlocked: () => boolean, onResize: () => void): { setVisible: (visible: boolean) => void } {
+function makeResizable(win: PopupWindow, root: HTMLDivElement, isBlocked: () => boolean, onResize: () => void, getPopupWin: () => PopupWindow | null): { setVisible: (visible: boolean) => void } {
   const doc = win.document;
   const handles: HTMLDivElement[] = [];
   let resizing = false;
   let mode: ResizeMode = "se";
+  let listenWin: Window | null = null;
   let startX = 0; let startY = 0;
   let startGeom: OverlayGeometry = { left: 0, top: 0, width: 0, height: 0 };
 
   const onMove = (e: MouseEvent) => {
     if (!resizing || isBlocked()) return;
     const dx = e.clientX - startX; const dy = e.clientY - startY;
+    const pw = getPopupWin();
+    if (pw) {
+      // Resize the OS popup window itself. West/north drags anchor the opposite
+      // edge by moving the window origin before resizing.
+      const geom = computePopupResize(startGeom, mode, dx, dy);
+      const targetX = (mode === "w" || mode === "sw" || mode === "nw") ? geom.left : startGeom.left;
+      const targetY = (mode === "n" || mode === "ne" || mode === "nw") ? geom.top : startGeom.top;
+      try {
+        pw.moveTo(targetX, targetY);
+        pw.resizeTo(geom.width, geom.height);
+      } catch { /* ignore */ }
+      onResize();
+      return;
+    }
     const geom: OverlayGeometry = { ...startGeom };
     if (mode === "e" || mode === "se" || mode === "ne") geom.width = startGeom.width + dx;
     if (mode === "w" || mode === "sw" || mode === "nw") { geom.left = startGeom.left + dx; geom.width = startGeom.width - dx; }
@@ -341,7 +404,10 @@ function makeResizable(win: PopupWindow, root: HTMLDivElement, isBlocked: () => 
     root.style.maxHeight = "none";
     onResize();
   };
-  const onUp = () => { resizing = false; win.removeEventListener("mousemove", onMove); win.removeEventListener("mouseup", onUp); };
+  const onUp = () => {
+    resizing = false;
+    if (listenWin) { listenWin.removeEventListener("mousemove", onMove); listenWin.removeEventListener("mouseup", onUp); listenWin = null; }
+  };
 
   const defs: Array<{ mode: ResizeMode; cursor: string; styles: Partial<CSSStyleDeclaration> }> = [
     { mode: "e", cursor: "ew-resize", styles: { top: "0", bottom: "0", right: "0", width: "6px" } },
@@ -361,9 +427,17 @@ function makeResizable(win: PopupWindow, root: HTMLDivElement, isBlocked: () => 
       if (isBlocked()) return;
       e.preventDefault(); e.stopPropagation();
       resizing = true; mode = def.mode; startX = e.clientX; startY = e.clientY;
-      const rect = root.getBoundingClientRect();
-      startGeom = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
-      win.addEventListener("mousemove", onMove); win.addEventListener("mouseup", onUp);
+      const pw = getPopupWin();
+      if (pw) {
+        startGeom = { left: pw.screenX, top: pw.screenY, width: pw.outerWidth, height: pw.outerHeight };
+        listenWin = pw;
+      } else {
+        const rect = root.getBoundingClientRect();
+        startGeom = { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+        listenWin = win;
+      }
+      listenWin.addEventListener("mousemove", onMove);
+      listenWin.addEventListener("mouseup", onUp);
     });
     root.appendChild(h);
     handles.push(h);
@@ -415,7 +489,7 @@ function rebindGridObserver(rt: OverlayRuntime): void {
   } catch { /* ignore */ }
 }
 
-function buildOverlay(doc: Document, roomId: string): { handle: OverlayHandle; hangupBtn: HTMLButtonElement; inviteBtn: HTMLButtonElement; roomBadge: HTMLButtonElement; timerEl: HTMLDivElement; header: HTMLDivElement; controls: HTMLDivElement; bodyEl: HTMLDivElement; title: HTMLDivElement; popoutBtn: HTMLButtonElement; minimizeBtn: HTMLButtonElement; micBtnMin: HTMLButtonElement; fullscreenBtn: HTMLButtonElement; voiceBtn: HTMLButtonElement; } {
+function buildOverlay(doc: Document, roomId: string): { handle: OverlayHandle; hangupBtn: HTMLButtonElement; inviteBtn: HTMLButtonElement; roomBadge: HTMLButtonElement; timerEl: HTMLDivElement; header: HTMLDivElement; controls: HTMLDivElement; bodyEl: HTMLDivElement; title: HTMLDivElement; popoutBtn: HTMLButtonElement; minimizeBtn: HTMLButtonElement; micBtnMin: HTMLButtonElement; fullscreenBtn: HTMLButtonElement; voiceBtn: HTMLButtonElement; fitBtn: HTMLButtonElement; } {
   const root = el(doc, "div"); root.id = "steam-webrtc-overlay"; root.setAttribute("data-sw-root", "1");
   setStyles(root, { position: "fixed", right: "20px", bottom: "20px", width: "min(920px, calc(100vw - 40px))", maxHeight: "calc(100vh - 40px)", backgroundColor: "#171a21", border: "1px solid #2a475e", borderRadius: "6px", boxShadow: "0 12px 32px rgba(0,0,0,0.7)", zIndex: "2147483000", color: "#c7d5e0", fontFamily: '"Motiva Sans", Arial, sans-serif', overflow: "hidden", display: "flex", flexDirection: "column", boxSizing: "border-box" });
   const header = el(doc, "div");
@@ -453,10 +527,11 @@ function buildOverlay(doc: Document, roomId: string): { handle: OverlayHandle; h
   const muteBtn = makeButton(doc, "Mikrofon: PÅ", "#2a475e");
   const cameraBtn = makeButton(doc, "Kamera: PÅ", "#2a475e");
   const screenBtn = makeButton(doc, "Dela skärm", "#2a475e");
+  const fitBtn = makeButton(doc, "Anpassa", "#2a475e");
   const micSel = makeSelect(doc, "Mikrofon"); const camSel = makeSelect(doc, "Kamera"); const speakerSel = makeSelect(doc, "Högtalare");
-  controls.append(voiceBtn, muteBtn, cameraBtn, screenBtn, micSel.wrap, camSel.wrap, speakerSel.wrap);
+  controls.append(voiceBtn, muteBtn, cameraBtn, screenBtn, fitBtn, micSel.wrap, camSel.wrap, speakerSel.wrap);
   body.append(statusEl, noticeEl, videoGrid, controls); root.append(header, body);
-  return { handle: { root, statusEl, videoGrid, muteBtn, cameraBtn, screenBtn, fullscreenBtn, micSelect: micSel.select, camSelect: camSel.select, speakerSelect: speakerSel.select, noticeEl, destroy: () => root.remove() }, hangupBtn, inviteBtn, roomBadge, timerEl, header, controls, bodyEl: body, title, popoutBtn, minimizeBtn, micBtnMin, fullscreenBtn, voiceBtn };
+  return { handle: { root, statusEl, videoGrid, muteBtn, cameraBtn, screenBtn, fullscreenBtn, micSelect: micSel.select, camSelect: camSel.select, speakerSelect: speakerSel.select, noticeEl, destroy: () => root.remove() }, hangupBtn, inviteBtn, roomBadge, timerEl, header, controls, bodyEl: body, title, popoutBtn, minimizeBtn, micBtnMin, fullscreenBtn, voiceBtn, fitBtn };
 }
 
 function addMenuButton(doc: Document, menu: HTMLDivElement, label: string, onClick: () => void): HTMLButtonElement {
@@ -914,6 +989,41 @@ ${link}` : "Kunde inte kopiera webblänk.";
   rt.win.setTimeout(() => search.focus(), 0);
 }
 
+/**
+ * Auto-cleans stale background call state so a new call/join is never blocked
+ * by a dead room or a detached overlay. State is considered stale when the
+ * overlay root is no longer connected to a live document or the underlying
+ * room/peer was destroyed behind our back. Live state is left untouched.
+ * Returns true when something was cleaned up.
+ */
+export function recoverStaleCallState(win: PopupWindow): boolean {
+  const ctx = getWinContext(win);
+  const hasCallState = !!ctx.callState;
+  const hasOverlayCleanup = !!ctx.overlayCleanup;
+  if (!hasCallState && !hasOverlayCleanup) return false;
+
+  const root = ctx.overlayRoot ?? win.document.getElementById("steam-webrtc-overlay");
+  const overlayConnected = !!root && root.isConnected === true;
+  const peerAny = ctx.callState?.localPeer as unknown as { destroyed?: boolean } | null | undefined;
+  // A live join has localPeer === null until joinRoom creates it, so only an
+  // explicitly destroyed peer counts as a dead room here.
+  const roomDestroyed = !!ctx.callState && !!peerAny && peerAny.destroyed === true;
+
+  if (!isStaleCallState({ hasCallState, hasOverlayCleanup, overlayConnected, roomDestroyed })) return false;
+
+  if (ctx.callState) {
+    try { hangupCall(ctx.callState); } catch { /* ignore */ }
+    ctx.callState = null;
+  }
+  const cleanup = ctx.overlayCleanup;
+  ctx.overlayCleanup = null;
+  ctx.overlayRoot = null;
+  try { cleanup?.(); } catch { /* ignore */ }
+  ctx.isJoining = false;
+  setAllVideosamtalButtonsEnabled(true);
+  return true;
+}
+
 export async function openCallOverlay(
   win: PopupWindow,
   roomId: string,
@@ -922,20 +1032,16 @@ export async function openCallOverlay(
   const mode = options?.mode ?? "host-or-join";
   const ctx = getWinContext(win);
   const doc = win.document;
+  // Auto-clean stale background state (dead room / detached overlay) so a new
+  // call or join always starts immediately instead of being blocked.
+  recoverStaleCallState(win);
   const existing = doc.getElementById("steam-webrtc-overlay");
-  // If stale background state exists but no visible overlay, force-reset before starting.
-  if ((ctx.callState || ctx.overlayCleanup) && !existing) {
-    try { if (ctx.callState) hangupCall(ctx.callState); } catch { /* ignore */ }
-    ctx.callState = null;
-    try { ctx.overlayCleanup?.(); } catch { /* ignore */ }
-    ctx.overlayCleanup = null;
-  }
   if (ctx.callState || ctx.overlayCleanup || existing) {
     return;
   }
   setAllVideosamtalButtonsEnabled(false);
 
-  const { handle, hangupBtn, inviteBtn, roomBadge, timerEl, header, controls, bodyEl, title, popoutBtn, minimizeBtn, micBtnMin, fullscreenBtn, voiceBtn } = buildOverlay(doc, roomId);
+  const { handle, hangupBtn, inviteBtn, roomBadge, timerEl, header, controls, bodyEl, title, popoutBtn, minimizeBtn, micBtnMin, fullscreenBtn, voiceBtn, fitBtn } = buildOverlay(doc, roomId);
   const noticeText = handle.noticeEl.querySelector("[data-sw-notice-text]") as HTMLDivElement | null;
   const setNotice = (msg: string | null) => {
     const text = (msg || "").trim();
@@ -943,10 +1049,11 @@ export async function openCallOverlay(
     handle.noticeEl.style.display = text ? "flex" : "none";
   };
   (doc.body || doc.documentElement).appendChild(handle.root);
+  ctx.overlayRoot = handle.root;
 
   const localDisplayName = getLocalSteamDisplayName(win);
   const rt: OverlayRuntime = {
-    handle, win, roomId, tiles: new Map(), spotlightId: null, fullscreen: false, minimized: false, statsTimer: null, callTimer: null, callStartedAt: Date.now(),
+    handle, win, roomId, tiles: new Map(), spotlightId: null, fullscreen: false, minimized: false, videoFit: "contain", statsTimer: null, callTimer: null, callStartedAt: Date.now(),
     menuCloser: null, miniChat: null, localDisplayName, selectedSpeakerId: "", audioMeters: new Map(), activeSpeakerPeerId: null,
     idleTimer: null, controlsVisible: true, keyHandler: null, fsHandler: null, webkitFsHandler: null, invitePopover: null, invitedFriends: new Set(), gridObserver: null, resizeHandler: null, deviceChangeHandler: null,
     roomChat: null, openRoomChat: null, getState: null,
@@ -970,6 +1077,8 @@ export async function openCallOverlay(
   let roomChatWasOpen = false;
   let popoutUnlock: (() => void) | null = null;
   let popoutDockHandler: (() => void) | null = null;
+  /** Popup window bounds saved before entering pop-out fullscreen, restored on exit. */
+  let popupFsBounds: { x: number; y: number; w: number; h: number } | null = null;
 
   const getPopoutPref = (): boolean => { try { return win.localStorage.getItem("steamwebrtc.popout") === "1"; } catch { return false; } };
   const setPopoutPref = (on: boolean): void => { try { if (on) win.localStorage.setItem("steamwebrtc.popout", "1"); else win.localStorage.removeItem("steamwebrtc.popout"); } catch { /* ignore */ } };
@@ -1018,10 +1127,12 @@ export async function openCallOverlay(
     if (popoutDockHandler) { try { pw.removeEventListener("beforeunload", popoutDockHandler); pw.removeEventListener("pagehide", popoutDockHandler); } catch { /* ignore */ } popoutDockHandler = null; }
     if (dockedStyleSnapshot) { handle.root.setAttribute("style", dockedStyleSnapshot); dockedStyleSnapshot = ""; }
     (doc.body || doc.documentElement).appendChild(handle.root);
+    ctx.isPoppedOut = false;
     rebindVideos(rt);
     rebindGridObserver(rt);
     setPopoutPref(false);
     popoutBtn.textContent = "Eget fönster";
+    // Dock-only teardown: the room stays alive; only the popup window closes.
     try { pw.close(); } catch { /* ignore */ }
     layoutTiles(rt);
   };
@@ -1060,9 +1171,20 @@ export async function openCallOverlay(
 
   const doPopOut = (): boolean => {
     if (popoutWin) return true;
+    // Leave DOM fullscreen in the main window first: the root element moves to
+    // the popup document, and a stale fullscreenElement would fight the layout.
+    try {
+      const anyDoc = doc as Document & { fullscreenElement?: Element | null; webkitFullscreenElement?: Element | null; exitFullscreen?: () => Promise<void>; webkitExitFullscreen?: () => void };
+      const fsEl = anyDoc.fullscreenElement || anyDoc.webkitFullscreenElement;
+      if (fsEl && fsEl === handle.root) {
+        try { void anyDoc.exitFullscreen?.(); } catch { /* ignore */ }
+        try { anyDoc.webkitExitFullscreen?.(); } catch { /* ignore */ }
+      }
+    } catch { /* ignore */ }
     const popup = openStandaloneWindow();
     if (!popup || !popup.document) return false;
     popoutWin = popup as PopupWindow;
+    ctx.isPoppedOut = true;
     if (rt.minimized) setMinimized(false);
     cloneStylesInto(popoutWin.document, win);
     dockedStyleSnapshot = handle.root.getAttribute("style") || "";
@@ -1080,13 +1202,21 @@ export async function openCallOverlay(
     return true;
   };
 
-  const dragBlocked = () => rt.fullscreen || !!popoutWin;
-  makeDraggable(win, handle.root, header, dragBlocked);
-  const resizer = makeResizable(win, handle.root, dragBlocked, () => { try { layoutTiles(rt); } catch { /* ignore */ } });
+  // While popped out, header drags move the OS popup window itself (see
+  // makeDraggable), so only DOM-fullscreen blocks dragging.
+  const dragBlocked = () => rt.fullscreen;
+  const getPopupWin = (): PopupWindow | null => popoutWin;
+  makeDraggable(win, handle.root, header, dragBlocked, getPopupWin);
+  const resizer = makeResizable(win, handle.root, dragBlocked, () => { try { layoutTiles(rt); } catch { /* ignore */ } }, getPopupWin);
 
   popoutBtn.onclick = () => {
     if (popoutWin) { doDockBack(); return; }
     if (!doPopOut()) setNotice("Kunde inte öppna ett eget fönster (popup blockerat?).");
+  };
+  fitBtn.onclick = () => {
+    rt.videoFit = rt.videoFit === "contain" ? "cover" : "contain";
+    fitBtn.textContent = rt.videoFit === "contain" ? "Anpassa" : "Fyll";
+    layoutTiles(rt);
   };
   minimizeBtn.onclick = () => { setMinimized(!rt.minimized); };
   micBtnMin.onclick = () => { handle.muteBtn.click(); };
@@ -1150,6 +1280,31 @@ export async function openCallOverlay(
   doc.addEventListener("webkitfullscreenchange", rt.webkitFsHandler as EventListener);
 
   handle.fullscreenBtn.onclick = async () => {
+    const pw = popoutWin;
+    if (pw) {
+      // Popped out: toggle fullscreen via OS window bounds. DOM exitFullscreen()
+      // on a CEF popup can close the popup entirely, so we never use it here.
+      if (rt.fullscreen) {
+        const b = popupFsBounds;
+        popupFsBounds = null;
+        applyFullscreenStyles(false);
+        if (b) { try { pw.moveTo(b.x, b.y); pw.resizeTo(b.w, b.h); } catch { /* ignore */ } }
+        if (rt.idleTimer != null) { win.clearTimeout(rt.idleTimer); rt.idleTimer = null; }
+        setControlsVisible(rt, true, header, controls);
+        handle.root.style.cursor = "";
+        layoutTiles(rt);
+      } else {
+        popupFsBounds = { x: pw.screenX, y: pw.screenY, w: pw.outerWidth, h: pw.outerHeight };
+        applyFullscreenStyles(true);
+        try {
+          const sw = pw.screen?.width || pw.innerWidth || 1280;
+          const sh = pw.screen?.height || pw.innerHeight || 720;
+          pw.moveTo(0, 0);
+          pw.resizeTo(sw, sh);
+        } catch { /* ignore */ }
+      }
+      return;
+    }
     const fsEl = getFsElement();
     if (rt.fullscreen || (fsEl && fsEl === handle.root)) {
       applyFullscreenStyles(false);
@@ -1247,6 +1402,9 @@ export async function openCallOverlay(
     if (fsEl && fsEl === handle.root) { try { void anyDoc.exitFullscreen?.(); } catch { /* ignore */ } try { anyDoc.webkitExitFullscreen?.(); } catch { /* ignore */ } }
     try { handle.root.style.cursor = ""; } catch { /* ignore */ }
     ctx.overlayCleanup = null;
+    ctx.overlayRoot = null;
+    ctx.isPoppedOut = false;
+    popupFsBounds = null;
     try { handle.destroy(); } catch { /* ignore */ }
     setAllVideosamtalButtonsEnabled(true);
   };

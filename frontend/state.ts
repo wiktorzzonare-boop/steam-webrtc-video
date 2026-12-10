@@ -10,6 +10,8 @@ export function getWinContext(win: PopupWindow): WinContext {
       attached: false,
       chatIdentifier: "unknown-chat",
       overlayCleanup: null,
+      overlayRoot: null,
+      isPoppedOut: false,
       attachedAt: Date.now(),
       suppressInviteAlertsUntil: Date.now() + 3000,
       processedInviteSigs: new Set<string>(),

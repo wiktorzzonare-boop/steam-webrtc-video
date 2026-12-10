@@ -1,8 +1,8 @@
 import type { PopupWindow } from "./types";
 import { getWinContext } from "./state";
-import { createRoomId, extractInviteRoomId, hangupCall } from "./webrtcRoom";
+import { createRoomId, extractInviteRoomId } from "./webrtcRoom";
 import { buildInviteMessage as buildInviteMessagePure, normalizeWebClientBaseUrl } from "./roomLogic";
-import { openCallOverlay } from "./callOverlay";
+import { openCallOverlay, recoverStaleCallState } from "./callOverlay";
 
 const sentInvites = new Set<string>();
 export { DEFAULT_WEB_CLIENT_BASE_URL } from "./roomLogic";
@@ -223,16 +223,12 @@ export function injectChatControls(doc: Document, popupName: string): void {
   btn.onclick = (e) => {
     e.preventDefault();
     e.stopPropagation();
+    // Auto-clean stale background state (dead room / detached overlay) so the
+    // button never stays locked after a failed or interrupted call.
+    recoverStaleCallState(win);
     if (ctx.callState || ctx.overlayCleanup || btn.dataset.busy === "1") return;
     btn.dataset.busy = "1";
     try {
-      // Force-reset stale state if no overlay is visible (dead/stuck background call).
-      if ((ctx.callState || ctx.overlayCleanup) && !win.document.getElementById("steam-webrtc-overlay")) {
-        try { if (ctx.callState) hangupCall(ctx.callState); } catch { /* ignore */ }
-        ctx.callState = null;
-        try { ctx.overlayCleanup?.(); } catch { /* ignore */ }
-        ctx.overlayCleanup = null;
-      }
       const roomId = createRoomId();
       const key = `${ctx.chatIdentifier}:${roomId}`;
       if (!sentInvites.has(key)) {
@@ -559,12 +555,9 @@ export function setAllVideosamtalButtonsEnabled(enabled: boolean): void {
 
 async function handleJoinInviteClick(win: PopupWindow, roomId: string, btn: HTMLButtonElement | null): Promise<void> {
   const ctx = getWinContext(win);
-  // Force-reset stale state if no overlay is visible.
-  if (ctx.callState && !win.document.getElementById("steam-webrtc-overlay")) {
-    try { hangupCall(ctx.callState); } catch { /* ignore */ }
-    ctx.callState = null;
-    ctx.overlayCleanup = null;
-  }
+  // Auto-clean stale background state (dead room / detached overlay) so joining
+  // is never blocked by a stuck call.
+  recoverStaleCallState(win);
   if (ctx.isJoining) return;
   ctx.isJoining = true;
   if (btn) { btn.disabled = true; btn.textContent = "Ansluter..."; }
