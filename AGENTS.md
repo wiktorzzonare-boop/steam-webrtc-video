@@ -1,0 +1,109 @@
+# AGENTS.md
+
+Guidance for AI coding agents (and humans) working on **Steam WebRTC Video** — a
+Millennium plugin that adds peer-to-peer voice/video/screen calls to Steam Friends
+chat, plus a zero-install browser guest client.
+
+## What this project is
+
+- **Millennium plugin** (SharedJSContext) that injects a "Videosamtal" button into
+  Steam's Friends chat and runs full-mesh WebRTC rooms over PeerJS.
+- **Zero-install web guest client** (`webview/index.html`) published to GitHub Pages
+  via `docs/index.html`, so people without the plugin can join a room from a browser.
+- Signaling goes through the public PeerJS broker; media is P2P WebRTC (no SFU).
+  Best for small groups.
+
+## Repository layout
+
+| Path | Role |
+|---|---|
+| `backend/main.lua` | LuaJIT backend lifecycle hooks (Millennium). Keep minimal. |
+| `frontend/index.tsx` | Plugin entry; hooks `g_PopupManager` to inject the overlay into Steam chat popups. |
+| `frontend/callOverlay.ts` | Overlay UI: docked bar, drag/resize, pop-out window, tiles, controls. |
+| `frontend/webrtcRoom.ts` | PeerJS room logic: join/leave, mesh connections, coordinator election, tracks. |
+| `frontend/roomLogic.ts` | **Pure helpers only** (no DOM/peerjs imports): geometry, room-id validation, invite parsing, grid layout, stale-state detection. Test targets live here. |
+| `frontend/audioFilter.ts` | Web Audio voice isolation graph (high/low-pass, presence boost, noise gate, limiter). |
+| `frontend/chatMessage.ts` | Chat packet schema, sanitization, impersonation-proof parsing. |
+| `frontend/chatBridge.ts` | Steam chat DOM automation: invite button, send, display name, web base URL. |
+| `frontend/state.ts` | Per-window `__steamWebRTC` context singleton. |
+| `frontend/types.ts` | Shared types (CallState, WinContext, OverlayHandle, events). |
+| `webview/index.html` | Standalone browser guest client (single file, no build step). |
+| `webview/preload.ts` | Webkit entry (Millennium webview slot; currently a passthrough). |
+| `scripts/setup-linux.sh` | Patches Steam CEF flags on Linux (X11/Wayland/Flatpak). Idempotent. |
+| `scripts/setup-windows.ps1` | Creates Desktop shortcut with CEF flags; copies `.star` to Millennium plugins. Idempotent. |
+| `scripts/sync-docs.ts` | Copies `webview/index.html` → `docs/index.html` (must stay byte-identical). |
+| `tests/*.test.ts` | Bun tests. Pure-logic and source-contract tests only (no DOM/peerjs runtime). |
+| `docs/index.html` | Generated GitHub Pages copy of the web guest. **Never edit by hand.** |
+
+## OS support matrix
+
+| Platform | Status | Notes |
+|---|---|---|
+| Windows 10/11 (native Steam) | Supported | `setup-windows.ps1`; Registry `HKCU:\Software\Valve\Steam` → fallbacks. |
+| Linux X11 (Steam/Proton-adjacent) | Supported | `setup-linux.sh`; `WebRTCPipeWireCapturer` merged into `--enable-features`. |
+| Linux Wayland | Supported | Script drops `--auto-select-desktop-capture-source`; portal picker used. |
+| Flatpak Steam | Supported | Paths resolved dynamically under `~/.var/app/com.valvesoftware.Steam`. |
+| SteamOS / Deck | Supported | Same as Linux; overlay min size 360×260 fits 1280×800. |
+
+## Portability rules (hard requirements)
+
+1. **Zero machine-specific hardcoding.** No absolute home paths, usernames, or
+   drive letters in any committed file. Resolve everything at runtime:
+   - Linux: `$HOME`, `XDG_*`, Flatpak detection via path probing.
+   - Windows: Registry first, then `${env:ProgramFiles(x86)}`, `${env:ProgramFiles}`, `C:\Steam`.
+2. **Swedish UI.** All user-facing strings in the plugin overlay, chat bridge, and
+   web guest are Swedish. Keep new strings Swedish; keep existing ones Swedish.
+   Code comments, logs, and docs are English.
+3. **No `innerHTML` with untrusted data.** Render peer-supplied strings (chat text,
+   display names, room ids) with `textContent` only. `innerHTML = ""` for clearing
+   containers is the sole allowed use (enforced by `tests/integration.test.ts`).
+4. **Validate everything from the network.** Chat packets go through
+   `parseChatMessage` (sender id pinned to the authenticated DataConnection peer);
+   room ids through `isValidRoomId`; invite text through `extractInviteRoomId`.
+5. **Complete cleanup on hangup/unload.** Tracks stopped, peers/connections closed,
+   timers cleared, AudioContext closed, overlay DOM removed, listeners detached.
+   `hangupCall()` in `webrtcRoom.ts` and `recoverStaleCallState()` are the single
+   entry points — never duplicate their logic ad hoc.
+6. **Pop-out fullscreen uses window bounds** (`moveTo`/`resizeTo`), not DOM
+   `exitFullscreen`, to avoid closing the CEF popup. Dock-back is guarded by
+   `beforeunload`/`pagehide` handlers.
+7. **Tests target pure helpers.** DOM/peerjs-dependent code is not unit-tested;
+   put testable logic in `frontend/roomLogic.ts` (or similar pure modules) and
+   assert source contracts in `tests/integration.test.ts` where needed.
+8. **`docs/index.html` must stay byte-identical to `webview/index.html`.**
+   It is generated by `bun run build` / `bun run sync:docs`. Never edit it directly.
+
+## Key invariants
+
+- Room IDs: 16-char hex from `crypto.getRandomValues` (64-bit entropy); legacy
+  12-char hex and 8–32 char safe ids still accepted on join.
+- Overlay minimum size: 360×260 (`OVERLAY_MIN_WIDTH/HEIGHT` in `roomLogic.ts`).
+- Stale-call recovery: `recoverStaleCallState(win)` runs before any blocking check
+  in `index.tsx`, `chatBridge.ts`, and `openCallOverlay`.
+- Screen share: `getDisplayMedia` first; CEF `chromeMediaSource:"desktop"` fallback
+  only on transient errors (`NotReadableError`/`AbortError`/`OverconstrainedError`),
+  never on `NotAllowedError` (user cancelled). Never auto-triggered.
+- Voice isolation default ON, persisted in `localStorage` (`steamwebrtc.voiceIsolation`);
+  raw mic track preserved so toggling never re-prompts.
+- Web guest base URL has **no hardcoded default**; stored locally as
+  `steamwebrtc.webInviteBaseUrl` after the user types it.
+
+## Mandatory checks before committing
+
+Run all of these; they must pass:
+
+```bash
+bun test                                  # all tests green
+bunx tsc --noEmit                          # typecheck clean
+bash -n scripts/setup-linux.sh               # shell syntax
+bun run build                                # starlight pack + sync-docs
+cmp docs/index.html webview/index.html        # byte-identical guest copy
+```
+
+PowerShell syntax of `scripts/setup-windows.ps1` cannot be checked on Linux; keep
+changes minimal and mirror the existing style.
+
+## Build pipeline
+
+`bun run build` = `starlight pack` (produces the `.star` plugin) + `scripts/sync-docs.ts`
+(copies the web guest into `docs/`). Output path is printed by the build log.

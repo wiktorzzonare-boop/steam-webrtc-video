@@ -2,6 +2,21 @@
 
 Peer-to-peer voice/video/screen sharing for Steam Friends chat (Millennium, SharedJSContext).
 
+## Quick start (new users)
+
+1. **Install the plugin** (Steam client users):
+   - Linux: `bun install && bun run build`, then `./scripts/setup-linux.sh`, restart Steam fully.
+   - Windows: `bun install && bun run build`, then `powershell -ExecutionPolicy Bypass -File .\scripts\setup-windows.ps1`, restart Steam fully.
+2. **Start a call**: open a Friends chat, click **Videosamtal**, share the invite message
+   (`[SteamWebRTC] Videosamtal (Rum: <id>)`) with your friend.
+3. **Join**: click **Anslut till videosamtal** on the invite message. Invites older than
+   15 minutes show **Samtalet avslutat**.
+4. **Friends without the plugin** can join from any browser: paste the invite link into the
+   web guest (see [Web guest](#web-guest-zero-install) below).
+
+Works on Windows 10/11, Linux X11/Wayland (including Flatpak Steam) and SteamOS.
+The plugin UI is in Swedish; the web guest is too.
+
 ## Features
 
 - Native-feeling **Videosamtal** button in Steam Friends chat composer.
@@ -78,3 +93,26 @@ Also copies the plugin `.star` to Millennium's `%LOCALAPPDATA%\millennium\plugin
 - Signaling uses PeerJS public broker; media is P2P WebRTC (no SFU). Best for small groups.
 - Screen capture tries `getDisplayMedia` first, then CEF desktop `getUserMedia` fallback.
 - `Chatta`/invite-send prefers native Steam APIs when exposed; falls back to DOM automation.
+
+## Repository structure
+
+- `frontend/` — Millennium plugin source (TypeScript/React): overlay UI, WebRTC room,
+  voice isolation, chat bridge. See `AGENTS.md` for the file-by-file map.
+- `webview/index.html` — standalone browser guest client (no install, no build step).
+- `docs/index.html` — generated GitHub Pages copy of the guest (do not edit).
+- `scripts/` — idempotent setup helpers for Linux (`setup-linux.sh`) and Windows
+  (`setup-windows.ps1`), plus `sync-docs.ts`.
+- `tests/` — Bun test suite (pure logic + source contracts).
+- `backend/main.lua` — minimal LuaJIT lifecycle hooks.
+- `AGENTS.md` — architecture, OS matrix, portability rules and mandatory checks.
+
+## Development
+
+```bash
+bun install
+bun test          # unit + contract tests
+bun run typecheck # tsc --noEmit
+bun run build     # pack .star + sync docs/index.html
+```
+
+See `AGENTS.md` for the full list of mandatory checks and portability rules.
