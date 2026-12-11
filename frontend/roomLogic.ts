@@ -1,11 +1,11 @@
 export const INVITE_PREFIX = "[SteamWebRTC]";
 export const PEER_ID_PREFIX = "steamwebrtc-room-";
 /**
- * Optional deployed web-guest client (https://.../). Empty by default so the
- * plugin never ships someone else's deployment URL; users set it once in the
- * invite dialog (persisted in localStorage as steamwebrtc.webInviteBaseUrl).
+ * Default deployed web-guest client (GitHub Pages). Used as a fallback when the
+ * user has not saved a custom base URL (steamwebrtc.webInviteBaseUrl in
+ * localStorage); self-hosters can override it in the invite dialog.
  */
-export const DEFAULT_WEB_CLIENT_BASE_URL = "";
+export const DEFAULT_WEB_CLIENT_BASE_URL = "https://wiktorzzonare-boop.github.io/steam-webrtc-video/";
 
 export const ROOM_ID_BYTES = 8; // 64 bits of entropy -> 16 hex chars
 
@@ -62,6 +62,21 @@ export function buildInviteMessage(roomId: string, baseUrl: string): string {
   const cleanBaseUrl = normalizeWebClientBaseUrl(baseUrl).replace(/\/+$/, "");
   if (!cleanBaseUrl) return `${INVITE_PREFIX} Videosamtal (Rum: ${roomId})`;
   return `${INVITE_PREFIX} Videosamtal (Rum: ${roomId}) | ${cleanBaseUrl}/#${roomId}`;
+}
+
+/**
+ * Resolves the web-guest base URL to use for invite links: the user's saved
+ * value when valid, otherwise the shipped default (GitHub Pages). Never empty.
+ */
+export function resolveWebClientBaseUrl(savedBaseUrl?: string | null): string {
+  const normalized = normalizeWebClientBaseUrl(savedBaseUrl || "");
+  return normalized || DEFAULT_WEB_CLIENT_BASE_URL;
+}
+
+/** Full join URL for a room: `<base>/#<roomId>` using the resolved base URL. */
+export function buildWebInviteUrl(roomId: string, savedBaseUrl?: string | null): string {
+  const clean = resolveWebClientBaseUrl(savedBaseUrl).replace(/\/+$/, "");
+  return `${clean}/#${roomId}`;
 }
 
 export function isInviteExpired(ageMs: number | null, previousDay: boolean, maxAgeMs = 15 * 60 * 1000): boolean {
@@ -245,4 +260,145 @@ export function computeGridLayout(count: number, width: number, height: number):
     if (score > bestScore) { bestScore = score; best = { columns: cols, rows }; }
   }
   return best;
+}
+
+// ---------------------------------------------------------------------------
+// Quality control (outgoing presets + per-participant incoming requests)
+// ---------------------------------------------------------------------------
+
+/** Allowed maxHeight values for quality-request packets (0 = unrestricted). */
+export const QUALITY_MAX_HEIGHTS = [0, 360, 480, 720] as const;
+export type QualityMaxHeight = (typeof QUALITY_MAX_HEIGHTS)[number];
+
+export interface QualityRequestPacket { type: "quality-request"; maxHeight: QualityMaxHeight }
+
+/**
+ * Validates a network-supplied quality-request packet. Returns null for anything
+ * that is not exactly `{ type: "quality-request", maxHeight: <allowed> }`.
+ */
+export function parseQualityRequest(raw: unknown): QualityRequestPacket | null {
+  if (!raw || typeof raw !== "object") return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.type !== "quality-request") return null;
+  const mh = obj.maxHeight;
+  if (typeof mh !== "number" || !Number.isFinite(mh)) return null;
+  if ((QUALITY_MAX_HEIGHTS as readonly number[]).includes(mh)) return { type: "quality-request", maxHeight: mh as QualityMaxHeight };
+  return null;
+}
+
+/**
+ * Computes the RTCRtpEncodingParameters.scaleResolutionDownBy value needed to
+ * bring a source track of `sourceHeight` down to `maxHeight` (0 = unrestricted
+ * -> 1). Never returns a value below 1.
+ */
+export function computeScaleResolutionDownBy(sourceHeight: number, maxHeight: QualityMaxHeight): number {
+  if (!maxHeight || !Number.isFinite(sourceHeight) || sourceHeight <= 0) return 1;
+  const scale = sourceHeight / maxHeight;
+  if (scale <= 1) return 1;
+  return Math.max(1, Math.round(scale * 100) / 100);
+}
+
+/**
+ * Suggested maxBitrate (bps) for an incoming quality request. 0 (unrestricted)
+ * maps to null so callers can skip bitrate capping entirely.
+ */
+export function computeQualityBitrateBps(maxHeight: QualityMaxHeight): number | null {
+  switch (maxHeight) {
+    case 360: return 600_000;
+    case 480: return 1_100_000;
+    case 720: return 2_000_000;
+    default: return null;
+  }
+}
+
+export interface QualityPreset { id: string; label: string; maxHeight: number; frameRate?: number }
+
+/**
+ * Ideal height used for "Källa/Max" presets. `ideal` is a preference, so asking
+ * for an absurdly large value makes the browser pick the largest resolution the
+ * device actually supports — i.e. the true source quality. applyConstraints()
+ * cannot *remove* a constraint, so we always overwrite it with a full set.
+ */
+export const SOURCE_MAX_HEIGHT_IDEAL = 4320;
+
+/** Outgoing camera quality presets (applied via applyConstraints). */
+export const CAMERA_QUALITY_PRESETS: readonly QualityPreset[] = [
+  { id: "cam-720", label: "720p", maxHeight: 720 },
+  { id: "cam-1080", label: "1080p", maxHeight: 1080 },
+  { id: "cam-source", label: "Källa/Max", maxHeight: 0 },
+];
+
+/** Outgoing screen-share quality presets (applyConstraints + sender bitrate). */
+export const SCREEN_QUALITY_PRESETS: readonly QualityPreset[] = [
+  { id: "screen-720", label: "720p 30", maxHeight: 720, frameRate: 30 },
+  { id: "screen-1080", label: "1080p 60", maxHeight: 1080, frameRate: 60 },
+  { id: "screen-source", label: "Källa/4K", maxHeight: 0 },
+];
+
+/**
+ * Maps a preset to a full getUserMedia video constraint set. Height is always
+ * present (so a previous cap is overwritten); frameRate only when the preset
+ * defines one (camera presets leave the device default frame rate alone).
+ */
+export function presetToVideoConstraints(preset: QualityPreset): MediaTrackConstraints {
+  const out: MediaTrackConstraints = {
+    height: { ideal: preset.maxHeight > 0 ? preset.maxHeight : SOURCE_MAX_HEIGHT_IDEAL },
+  };
+  if (preset.frameRate) out.frameRate = { ideal: preset.frameRate };
+  return out;
+}
+
+/**
+ * Suggested maxBitrate (bps) for an outgoing quality preset. Capped presets get
+ * a headroom cap; 0 (Källa/Max) maps to null so no bitrate cap is applied.
+ */
+export function computeOutgoingBitrateBps(maxHeight: number): number | null {
+  if (maxHeight >= 1080) return 4_000_000;
+  if (maxHeight >= 720) return 2_000_000;
+  return null;
+}
+
+/** Swedish label for an incoming-quality option (0 = Källa). */
+export function qualityLabel(maxHeight: QualityMaxHeight): string {
+  return maxHeight === 0 ? "Källa" : `${maxHeight}p`;
+}
+
+// ---------------------------------------------------------------------------
+// Transient notice auto-clear
+// ---------------------------------------------------------------------------
+
+/** How long transient notices (device switched, clipboard confirmations) stay visible. */
+export const TRANSIENT_NOTICE_MS = 4000;
+
+export interface NoticeAutoClear {
+  /** Shows a notice; transient ones auto-clear after TRANSIENT_NOTICE_MS. */
+  show(text: string, transient: boolean): void;
+  /** Clears any pending auto-clear timer (call on hangup/unload). */
+  cancel(): void;
+}
+
+/**
+ * Creates a notice dispatcher with an injectable scheduler so the timeout logic
+ * is unit-testable without DOM or real timers. A newer notice always replaces
+ * the pending one; cancel() stops any pending clear.
+ */
+export function createNoticeAutoClear<TId = ReturnType<typeof setTimeout>>(
+  render: (text: string) => void,
+  schedule: (fn: () => void, ms: number) => TId,
+  unschedule: (id: TId) => void
+): NoticeAutoClear {
+  let timerId: TId | null = null;
+  const cancel = (): void => {
+    if (timerId != null) { unschedule(timerId); timerId = null; }
+  };
+  return {
+    show(text: string, transient: boolean): void {
+      cancel();
+      render(text);
+      if (transient && text) {
+        timerId = schedule(() => { timerId = null; render(""); }, TRANSIENT_NOTICE_MS);
+      }
+    },
+    cancel,
+  };
 }

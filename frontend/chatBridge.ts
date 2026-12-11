@@ -1,7 +1,7 @@
 import type { PopupWindow } from "./types";
 import { getWinContext } from "./state";
 import { createRoomId, extractInviteRoomId } from "./webrtcRoom";
-import { buildInviteMessage as buildInviteMessagePure, normalizeWebClientBaseUrl } from "./roomLogic";
+import { buildInviteMessage as buildInviteMessagePure, normalizeWebClientBaseUrl, resolveWebClientBaseUrl } from "./roomLogic";
 import { openCallOverlay, recoverStaleCallState } from "./callOverlay";
 
 const sentInvites = new Set<string>();
@@ -16,9 +16,10 @@ export function getWebClientBaseUrl(win?: Window | null): string {
     if (raw && raw !== normalized) {
       try { w?.localStorage?.setItem(WEB_CLIENT_BASE_URL_KEY, normalized); } catch { /* ignore */ }
     }
-    return normalized;
+    // Fall back to the shipped default so invite links work out of the box.
+    return normalized || resolveWebClientBaseUrl("");
   } catch {
-    return normalizeWebClientBaseUrl("");
+    return resolveWebClientBaseUrl("");
   }
 }
 
@@ -654,7 +655,7 @@ export function scanIncomingInvites(doc: Document, popupName: string): void {
   }
 }
 
-function getAllChatPopups(): PopupWindow[] {
+export function getAllChatPopups(): PopupWindow[] {
   const g = window as unknown as {
     g_PopupManager?: unknown;
     g_PopupManagerManager?: unknown;

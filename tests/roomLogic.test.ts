@@ -78,13 +78,21 @@ describe("invite messages and expiry", () => {
     expect(normalizeWebClientBaseUrl("http://example.com/call")).toBe("");
     expect(normalizeWebClientBaseUrl("")).toBe("");
     expect(normalizeWebClientBaseUrl("not a url")).toBe("");
-    expect(DEFAULT_WEB_CLIENT_BASE_URL).toBe("");
+    // The shipped default is the GitHub Pages guest URL so invites work out of
+    // the box; normalizeWebClientBaseUrl itself stays a pure validator.
+    expect(DEFAULT_WEB_CLIENT_BASE_URL).toBe("https://wiktorzzonare-boop.github.io/steam-webrtc-video/");
   });
 
   test("unconfigured web base URL produces a Steam-only invite", () => {
     const msg = buildInviteMessage("AbCd1234EfGh12345678", "");
     expect(msg).toBe(`${INVITE_PREFIX} Videosamtal (Rum: AbCd1234EfGh12345678)`);
     expect(msg).not.toContain("|");
+  });
+
+  test("invalid web base URLs fall back to a Steam-only invite", () => {
+    expect(buildInviteMessage("AbCd1234EfGh12345678", "not a url")).toBe(`${INVITE_PREFIX} Videosamtal (Rum: AbCd1234EfGh12345678)`);
+    expect(buildInviteMessage("AbCd1234EfGh12345678", "http://insecure.example.com")).toBe(`${INVITE_PREFIX} Videosamtal (Rum: AbCd1234EfGh12345678)`);
+    expect(buildInviteMessage("AbCd1234EfGh12345678", "   ")).toBe(`${INVITE_PREFIX} Videosamtal (Rum: AbCd1234EfGh12345678)`);
   });
 
   test("isInviteExpired handles previous day, 15 minute threshold and unknown age", () => {

@@ -17,6 +17,13 @@ import {
   isDesktopCaptureFallbackError,
   isValidRoomId as isValidRoomIdPure,
   shouldTakeOverCoordinatorPure,
+  parseQualityRequest,
+  computeScaleResolutionDownBy,
+  computeQualityBitrateBps,
+  computeOutgoingBitrateBps,
+  presetToVideoConstraints,
+  type QualityMaxHeight,
+  type QualityPreset,
 } from "./roomLogic";
 import {
   buildVoiceIsolationAudioConstraints,
@@ -390,6 +397,109 @@ export function getPrimaryPeerConnectionForParticipant(p: RoomParticipant): RTCP
   return getPeerConnection(p.mediaConn) || getPeerConnection(p.incomingScreenConn) || getPeerConnection(p.screenConn);
 }
 
+// ---------------------------------------------------------------------------
+// Quality control: outgoing presets + per-participant incoming requests
+// ---------------------------------------------------------------------------
+
+/**
+ * Applies an incoming quality request from `peerId`: caps the resolution/bitrate
+ * of every video sender we use toward that peer (camera + screen connections).
+ * Only that peer's RTCPeerConnection(s) are touched — never the whole room.
+ */
+function applyIncomingQualityLimit(state: CallState, peerId: string, maxHeight: QualityMaxHeight): void {
+  const p = state.participants.get(peerId);
+  if (!p) return;
+  const pcs: Array<RTCPeerConnection | null> = [
+    getPeerConnection(p.mediaConn),
+    getPeerConnection(p.screenConn),
+    getPeerConnection(p.incomingScreenConn),
+  ];
+  for (const pc of pcs) {
+    if (!pc) continue;
+    let senders: RTCRtpSender[];
+    try { senders = pc.getSenders(); } catch { continue; }
+    for (const sender of senders) {
+      if (sender.track?.kind !== "video") continue;
+      try {
+        const params = sender.getParameters();
+        const encodings = params.encodings && params.encodings.length > 0 ? params.encodings : [{}];
+        const sourceHeight = sender.track.getSettings?.().height || 0;
+        const scale = computeScaleResolutionDownBy(sourceHeight, maxHeight);
+        const bitrate = computeQualityBitrateBps(maxHeight);
+        for (const enc of encodings) {
+          enc.scaleResolutionDownBy = scale;
+          if (bitrate != null) enc.maxBitrate = bitrate;
+          else delete enc.maxBitrate;
+        }
+        params.encodings = encodings;
+        void sender.setParameters(params).catch((err) => { console.warn("[SteamWebRTC] quality setParameters failed:", err); });
+      } catch (err) { console.warn("[SteamWebRTC] quality-request apply failed:", err); }
+    }
+  }
+}
+
+/** Caps the maxBitrate of every sender carrying `track` (identity match). */
+function capTrackSendersBitrate(state: CallState, track: MediaStreamTrack, bitrate: number | null): void {
+  for (const [, p] of state.participants.entries()) {
+    for (const conn of [p.mediaConn, p.screenConn]) {
+      const pc = getPeerConnection(conn);
+      if (!pc) continue;
+      let senders: RTCRtpSender[];
+      try { senders = pc.getSenders(); } catch { continue; }
+      for (const sender of senders) {
+        if (sender.track !== track) continue;
+        try {
+          const params = sender.getParameters();
+          const encodings = params.encodings && params.encodings.length > 0 ? params.encodings : [{}];
+          for (const enc of encodings) {
+            if (bitrate != null) enc.maxBitrate = bitrate;
+            else delete enc.maxBitrate;
+          }
+          params.encodings = encodings;
+          void sender.setParameters(params).catch((err) => { console.warn("[SteamWebRTC] bitrate cap failed:", err); });
+        } catch (err) { console.warn("[SteamWebRTC] sender bitrate cap failed:", err); }
+      }
+    }
+  }
+}
+
+/**
+ * Applies an outgoing camera quality preset by re-constraining the local camera
+ * track (applyConstraints) and capping sender bitrate. Returns false when there
+ * is no live camera track.
+ */
+export async function setOutgoingCameraQuality(state: CallState, preset: QualityPreset): Promise<boolean> {
+  const track = state.localStream?.getVideoTracks()[0];
+  if (!track) return false;
+  try { await track.applyConstraints(presetToVideoConstraints(preset)); } catch (err) { console.warn("[SteamWebRTC] Kunde inte ändra kamerakvalitet:", err); }
+  capTrackSendersBitrate(state, track, computeOutgoingBitrateBps(preset.maxHeight));
+  return true;
+}
+
+/**
+ * Applies an outgoing screen-share quality preset: applyConstraints on the screen
+ * track plus a sender maxBitrate cap. Returns false when not screen sharing.
+ */
+export async function setOutgoingScreenQuality(state: CallState, preset: QualityPreset): Promise<boolean> {
+  const track = state.screenStream?.getVideoTracks()[0];
+  if (!track) return false;
+  try { await track.applyConstraints(presetToVideoConstraints(preset)); } catch (err) { console.warn("[SteamWebRTC] Kunde inte ändra skärmkvalitet:", err); }
+  capTrackSendersBitrate(state, track, computeOutgoingBitrateBps(preset.maxHeight));
+  return true;
+}
+
+/**
+ * Sends a validated quality-request packet to a single peer, asking them to cap
+ * the resolution of the video stream they send us. Returns false when there is
+ * no open DataConnection to that peer.
+ */
+export function sendQualityRequestToPeer(state: CallState, peerId: string, maxHeight: QualityMaxHeight): boolean {
+  const p = state.participants.get(peerId);
+  if (!p || !p.dataConn || !p.dataConn.open) return false;
+  safeSend(p.dataConn, { type: "quality-request", maxHeight });
+  return true;
+}
+
 function setupCameraMediaConn(state: CallState, opts: JoinRoomOptions, conn: MediaConnection): void {
   const remotePeerId = conn.peer;
   const p = ensureParticipant(state, remotePeerId);
@@ -643,6 +753,15 @@ function handleDataMessage(state: CallState, opts: JoinRoomOptions, fromPeerId: 
       opts.onEvent({ type: "remote-stream", peerId, stream: null, kind: "screen" });
       notifyParticipantsChanged(state);
     }
+    return;
+  }
+
+  if (type === "quality-request") {
+    // A peer asks us to cap the resolution of the video we send them. Validate
+    // the packet and apply the limit exclusively on that peer's connection(s).
+    const req = parseQualityRequest(msg);
+    if (!req) return;
+    applyIncomingQualityLimit(state, fromPeerId, req.maxHeight);
     return;
   }
 

@@ -83,6 +83,8 @@ export interface OverlayHandle {
   micSelect: HTMLSelectElement;
   camSelect: HTMLSelectElement;
   speakerSelect: HTMLSelectElement;
+  camQualitySel: HTMLSelectElement;
+  screenQualitySel: HTMLSelectElement;
   noticeEl: HTMLDivElement;
   destroy: () => void;
 }

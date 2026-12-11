@@ -22,6 +22,9 @@
     button{background:#2a475e;color:#fff;border:1px solid var(--line2);border-radius:3px;padding:8px 12px;font:12px/1.2 "Motiva Sans",Arial,sans-serif;cursor:pointer;white-space:nowrap}
     button:hover{filter:brightness(1.08)} button:disabled{opacity:.55;cursor:default}
     button.primary{background:#2f6d8f} button.good{background:#4f8f25;border-color:#7ed957} button.bad{background:#a33b3b;border-color:#c94f4f}
+    button.icon{display:inline-flex;align-items:center;justify-content:center;padding:8px;min-width:34px}
+    button.icon svg{display:block;width:18px;height:18px}
+    button.icon[data-off="1"]{background:#6b4f1d;border-color:#8a6a2f}
     .statusbar{padding:8px 12px;border-top:1px solid #223244;color:var(--accent);font-size:12px;display:flex;gap:10px;flex-wrap:wrap;align-items:center;min-height:34px}
     .statusbar .muted{color:var(--muted)} .statusbar .err{color:var(--bad)}
     .main{display:flex;flex-direction:column;min-height:0;flex:1 1 auto;overflow:hidden;position:relative}
