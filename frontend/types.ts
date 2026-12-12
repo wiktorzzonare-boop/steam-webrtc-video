@@ -2,6 +2,7 @@ import type Peer from "peerjs";
 import type { DataConnection, MediaConnection } from "peerjs";
 import type { VoiceIsolationProcessor } from "./audioFilter";
 import type { ChatMessage } from "./chatMessage";
+import type { QualityPreset } from "./roomLogic";
 
 export type StreamKind = "camera" | "screen";
 
@@ -48,6 +49,8 @@ export interface CallState {
   voiceIsolationEnabled: boolean;
   /** Deduplicates chat packets delivered both directly and via coordinator relay. */
   seenChatIds: Set<string>;
+  /** Currently selected outgoing screen-share quality preset (applied after capture). */
+  screenQualityPreset: QualityPreset;
 }
 
 export interface WinContext {

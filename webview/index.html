@@ -43,10 +43,16 @@
     .tile .menu .mini{font-size:10px;color:var(--muted);padding:2px 2px 4px;border-bottom:1px solid var(--line);margin-bottom:2px}
     .tile .menu button{padding:5px 8px;text-align:left}
     .tile .menu input[type=range]{width:100%}
-    .controls{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;padding:10px;border-top:1px solid var(--line);background:#141b24;flex-shrink:0;overflow:auto}
+    .controls{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;padding:10px;border-top:1px solid var(--line);background:#141b24;flex-shrink:0;overflow:auto;position:relative}
     .controls label{min-width:150px;flex:1 1 150px}
     .spacer{flex:1 1 auto}
     .hint{color:var(--muted);font-size:11px}
+    .settingsPop{display:none;flex-direction:column;gap:8px;position:absolute;right:12px;bottom:56px;background:rgba(20,28,38,.98);border:1px solid var(--line2);border-radius:6px;box-shadow:0 12px 32px rgba(0,0,0,.6);padding:10px;min-width:230px;max-height:300px;overflow-y:auto;z-index:31}
+    .settingsPop.open{display:flex}
+    .settingsPop label{min-width:0;flex:0 0 auto;flex-direction:row;align-items:center;justify-content:space-between;gap:8px}
+    .settingsPop select{flex:1 1 auto;min-width:0}
+    .avatarOff{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:var(--muted);font-size:12px}
+    .avatarOff svg{width:44px;height:44px;stroke:#5c6773;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
     .volrow{display:flex;justify-content:space-between;font-size:10px;color:var(--muted)}
     .chatBadge{display:none;min-width:16px;height:16px;line-height:16px;padding:0 4px;margin-left:6px;border-radius:8px;background:#c94f4f;color:#fff;font-size:9px;font-weight:700;text-align:center;vertical-align:middle}
     .chatPanel{display:none;flex-direction:column;gap:6px;position:absolute;right:10px;bottom:64px;width:min(370px,calc(100% - 20px));max-height:48%;background:rgba(20,27,36,.98);border:1px solid var(--line2);border-radius:6px;box-shadow:0 12px 32px rgba(0,0,0,.6);padding:8px;z-index:30}
@@ -100,11 +106,16 @@
         <button id="camBtn">Kamera: PÅ</button>
         <button id="screenBtn">Dela skärm</button>
         <button id="fsBtn">Fullskärm</button>
+        <button id="settingsBtn" class="icon" title="Inställningar" aria-label="Inställningar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"></path><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg></button>
+        <span class="spacer"></span>
+        <span class="hint">Klicka på en ruta för volym/visa stort.</span>
+      </div>
+      <div class="settingsPop" id="settingsPop">
         <label>Mikrofon<select id="micSelect"><option value="">Standard</option></select></label>
         <label>Kamera<select id="camSelect"><option value="">Standard</option></select></label>
         <label id="speakerLabel">Högtalare<select id="speakerSelect"><option value="">Systemstandard</option></select></label>
-        <span class="spacer"></span>
-        <span class="hint">Klicka på en ruta för volym/visa stort.</span>
+        <label>Kamerakvalitet<select id="camQualitySel"></select></label>
+        <label>Skärmkvalitet<select id="screenQualitySel"></select></label>
       </div>
       <div class="chatPanel" id="chatPanel">
         <div class="chatHead"><span>Rumschatt</span><button id="chatClose">Stäng</button></div>
@@ -142,10 +153,14 @@
     const camBtn = $("camBtn");
     const screenBtn = $("screenBtn");
     const fsBtn = $("fsBtn");
+    const settingsBtn = $("settingsBtn");
+    const settingsPop = $("settingsPop");
     const micSelect = $("micSelect");
     const camSelect = $("camSelect");
     const speakerSelect = $("speakerSelect");
     const speakerLabel = $("speakerLabel");
+    const camQualitySel = $("camQualitySel");
+    const screenQualitySel = $("screenQualitySel");
     const grid = $("grid");
     const gridWrap = $("gridWrap");
     const statusText = $("statusText");
@@ -516,6 +531,9 @@
     }
     function closeMenus() { for (const t of tiles.values()) t.menu.classList.remove("open"); }
     document.addEventListener("click", (e) => { if (!e.target.closest(".tile")) closeMenus(); });
+    settingsBtn.onclick = (e) => { e.stopPropagation(); settingsPop.classList.toggle("open"); };
+    document.addEventListener("pointerdown", (e) => { if (!settingsPop.classList.contains("open")) return; if (e.target.closest("#settingsPop") || e.target.closest("#settingsBtn")) return; settingsPop.classList.remove("open"); }, true);
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && settingsPop.classList.contains("open")) settingsPop.classList.remove("open"); }, true);
 
     function layoutTiles() {
       const all = Array.from(tiles.values());
@@ -577,11 +595,14 @@
       }); };
       play();
       if (!isLocal) void applySinkIdToVideo(rec.video, selectedSpeakerId);
-      rec.video.onloadedmetadata = () => { play(); if (stream && (stream.getVideoTracks().length > 0 || stream.getAudioTracks().length > 0)) rec.ph.style.display = "none"; };
-      if (stream && (stream.getVideoTracks().length > 0 || stream.getAudioTracks().length > 0)) rec.ph.style.display = "none";
+      const hasMedia = !!(stream && (stream.getVideoTracks().length > 0 || stream.getAudioTracks().length > 0));
+      // Remote tiles keep the avatar placeholder visible while that peer's camera is off.
+      const remoteCamOff = () => { if (isLocal) return false; const p = state ? state.participants.get(rec.peerId) : null; return !!(p && p.cameraOff); };
+      rec.video.onloadedmetadata = () => { play(); if (hasMedia && !remoteCamOff()) rec.ph.style.display = "none"; };
+      if (hasMedia && !remoteCamOff()) rec.ph.style.display = "none";
       if (stream) {
         for (const tr of stream.getTracks()) {
-          tr.onunmute = () => { rec.ph.style.display = "none"; play(); };
+          tr.onunmute = () => { if (!remoteCamOff()) rec.ph.style.display = "none"; play(); };
           tr.onmute = () => { if (stream.getVideoTracks().every(v => !v.enabled || v.muted) && stream.getAudioTracks().length === 0) rec.ph.style.display = "flex"; };
           tr.onended = () => { if (stream.getTracks().every(x => x.readyState === "ended")) rec.ph.style.display = "flex"; };
         }
@@ -665,6 +686,7 @@
       await replaceAudioForAll(outgoing);
       ensureAudioMeter("local", state.localStream);
       for (const t of stream.getTracks()) { if (t !== newRaw) { try { t.stop(); } catch {} } }
+      syncLocalTileUi(); publishMediaState();
     }
 
     async function replaceLocalVideoTrack(deviceId) {
@@ -686,6 +708,7 @@
       const rec = ensureTile("local","camera", state.localDisplayName); attachStream(rec, state.localStream, true);
       for (const t of stream.getTracks()) { if (t !== newTrack) { try { t.stop(); } catch {} } }
       scheduleBlackFrameCameraCheck(deviceId);
+      syncLocalTileUi(); publishMediaState();
     }
 
     function scheduleBlackFrameCameraCheck(deviceId) {
@@ -743,6 +766,77 @@
         }
       } catch (e) { console.warn("enumerateDevices failed", e); }
     }
+    // --- Quality selects (settings popover) ---
+    const CAM_QUALITY_OPTIONS = [
+      { value: "720", label: "720p" },
+      { value: "1080", label: "1080p" },
+      { value: "0", label: "Källa" },
+    ];
+    const SCREEN_QUALITY_OPTIONS = [
+      { value: "720", label: "720p 30" },
+      { value: "1080", label: "1080p 60" },
+      { value: "0", label: "Källa" },
+    ];
+    function fillQualitySelect(sel, options) {
+      sel.innerHTML = "";
+      for (const o of options) { const el = document.createElement("option"); el.value = o.value; el.textContent = o.label; sel.appendChild(el); }
+      sel.value = "0";
+    }
+    fillQualitySelect(camQualitySel, CAM_QUALITY_OPTIONS);
+    fillQualitySelect(screenQualitySel, SCREEN_QUALITY_OPTIONS);
+
+    // Bitrate cap per quality option: 720 -> 2 Mbps, 1080 -> 4 Mbps, 0 (Källa) -> unlimited.
+    function qualityMaxBitrate(value) {
+      const v = Number(value);
+      if (v === 720) return 2000000;
+      if (v === 1080) return 4000000;
+      return null;
+    }
+    function qualityTrackConstraints(kind, value) {
+      const v = Number(value);
+      if (!v) return {};
+      const c = { height: { ideal: v } };
+      if (kind === "screen") c.frameRate = { ideal: v === 720 ? 30 : 60 };
+      return c;
+    }
+    function applyQualityToTracks(kind, value) {
+      if (!state) return;
+      const tracks = kind === "camera"
+        ? (state.localStream ? state.localStream.getVideoTracks() : [])
+        : (state.screenStream ? state.screenStream.getVideoTracks() : []);
+      const constraints = qualityTrackConstraints(kind, value);
+      for (const t of tracks) { try { const r = t.applyConstraints(constraints); if (r && r.catch) r.catch((e) => console.warn("applyConstraints failed", e)); } catch (e) { console.warn("applyConstraints failed", e); } }
+      setLocalVideoSenderMaxBitrate(tracks, qualityMaxBitrate(value));
+    }
+    function setLocalVideoSenderMaxBitrate(localTracks, bitrate) {
+      if (!state || !localTracks.length) return;
+      const wanted = new Set(localTracks);
+      for (const p of state.participants.values()) {
+        for (const conn of [p.mediaConn, p.screenConn]) {
+          const pc = conn && conn.peerConnection;
+          if (!pc) continue;
+          let senders;
+          try { senders = pc.getSenders(); } catch { continue; }
+          for (const sender of senders) {
+            if (!sender.track || sender.track.kind !== "video" || !wanted.has(sender.track)) continue;
+            try {
+              const params = sender.getParameters ? sender.getParameters() : {};
+              const enc = (params.encodings && params.encodings.length) ? params.encodings.slice() : [{}];
+              for (let i = 0; i < enc.length; i++) {
+                if (bitrate != null) enc[i].maxBitrate = bitrate;
+                else delete enc[i].maxBitrate;
+              }
+              params.encodings = enc;
+              const res = sender.setParameters(params);
+              if (res && typeof res.catch === "function") res.catch((e) => console.warn("setParameters failed", e));
+            } catch (e) { console.warn("quality cap failed", e); }
+          }
+        }
+      }
+    }
+    camQualitySel.onchange = () => applyQualityToTracks("camera", camQualitySel.value);
+    screenQualitySel.onchange = () => applyQualityToTracks("screen", screenQualitySel.value);
+
     function bindLocalUi() {
       if (!state) return;
       voiceBtn.onclick = () => { void setVoiceIsolation(!voiceIsolationEnabled); };
@@ -758,16 +852,17 @@
         }
         const enabled = !tracks[0].enabled; for (const t of tracks) t.enabled = enabled;
         micBtn.textContent = enabled ? "Mikrofon: PÅ" : "Mikrofon: AV"; micBtn.style.backgroundColor = enabled ? "" : "#6b4f1d";
+        syncLocalTileUi(); publishMediaState();
       };
       camBtn.onclick = async () => {
         if (!state.localStream) return;
         let tracks = state.localStream.getVideoTracks();
         if (tracks.length === 0) {
-          try { await replaceLocalVideoTrack(camSelect.value || ""); tracks = state.localStream.getVideoTracks(); } catch (e) { setStatus("Kunne inte aktivera kamera: " + ((e&&e.message)||e), true); return; }
+          try { await replaceLocalVideoTrack(camSelect.value || ""); tracks = state.localStream.getVideoTracks(); } catch (e) { setStatus("Kunne inte aktivera kamera: " + ((e&&e.message)||e), true); camBtn.textContent = "Kamera: AV"; camBtn.style.backgroundColor = "#6b4f1d"; syncLocalTileUi(); return; }
         }
         const enabled = !tracks[0].enabled; for (const t of tracks) t.enabled = enabled;
         camBtn.textContent = enabled ? "Kamera: PÅ" : "Kamera: AV"; camBtn.style.backgroundColor = enabled ? "" : "#6b4f1d";
-        const localRec = tiles.get(tileKey("local","camera")); if (localRec) localRec.ph.style.display = enabled ? "none" : "flex";
+        syncLocalTileUi(); publishMediaState();
       };
       screenBtn.onclick = async () => {
         if (!state) return; screenBtn.disabled = true;
@@ -826,6 +921,101 @@
       for (const p of state.participants.values()) safeSend(p.dataConn, payload);
       if (state.coordinatorConn && state.coordinatorConn.open) safeSend(state.coordinatorConn, payload);
     }
+    function localMediaStatePayload() {
+      const audio = state && state.localStream ? state.localStream.getAudioTracks() : [];
+      const video = state && state.localStream ? state.localStream.getVideoTracks() : [];
+      return { type: "media-state", micMuted: audio.length === 0 || audio.every(t => !t.enabled), cameraOn: video.some(t => t.enabled) };
+    }
+    function publishMediaState() {
+      if (!state) return;
+      const payload = localMediaStatePayload();
+      for (const p of state.participants.values()) safeSend(p.dataConn, payload);
+      if (state.coordinatorConn && state.coordinatorConn.open) safeSend(state.coordinatorConn, payload);
+    }
+    const QUALITY_MAX_HEIGHTS = [0, 360, 480, 720, 1080];
+    // Mirrors frontend computeQualityBitrateBps: 0 (Källa) removes the cap.
+    function qualityBitrateBps(maxHeight) {
+      if (maxHeight === 360) return 600000;
+      if (maxHeight === 480) return 1100000;
+      if (maxHeight === 720) return 2000000;
+      if (maxHeight === 1080) return 4000000;
+      return null;
+    }
+    // Mirrors frontend computeScaleResolutionDownBy: never below 1, 1 when
+    // unrestricted (maxHeight 0) or when the source height is unknown.
+    function scaleResolutionDownBy(sourceHeight, maxHeight) {
+      if (!maxHeight || !Number.isFinite(sourceHeight) || sourceHeight <= 0) return 1;
+      const scale = sourceHeight / maxHeight;
+      if (scale <= 1) return 1;
+      return Math.max(1, Math.round(scale * 100) / 100);
+    }
+    // Mirrors frontend applyIncomingQualityLimit: caps every video sender on
+    // all of the peer's connections (camera + screen), never the whole room.
+    function capVideoSenderForPeer(peerId, maxHeight) {
+      if (!state) return;
+      const p = state.participants.get(peerId);
+      if (!p) return;
+      const bitrate = qualityBitrateBps(maxHeight);
+      for (const conn of [p.mediaConn, p.screenConn, p.incomingScreenConn]) {
+        const pc = conn && conn.peerConnection;
+        if (!pc) continue;
+        let senders;
+        try { senders = pc.getSenders(); } catch { continue; }
+        for (const sender of senders) {
+          if (!sender.track || sender.track.kind !== "video") continue;
+          try {
+            const params = sender.getParameters ? sender.getParameters() : {};
+            const enc = (params.encodings && params.encodings.length) ? params.encodings.slice() : [{}];
+            const srcH = (sender.track.getSettings && sender.track.getSettings().height) || sender.track.contentHeight || 0;
+            const scale = scaleResolutionDownBy(srcH, maxHeight);
+            for (let i = 0; i < enc.length; i++) {
+              enc[i] = Object.assign({}, enc[i], { scaleResolutionDownBy: scale });
+              if (bitrate != null) enc[i].maxBitrate = bitrate;
+              else delete enc[i].maxBitrate;
+            }
+            params.encodings = enc;
+            const res = sender.setParameters(params);
+            if (res && typeof res.catch === "function") res.catch((e) => console.warn("setParameters failed", e));
+          } catch (e) { console.warn("quality cap failed", e); }
+        }
+      }
+    }
+    // Avatar placeholder for a tile whose camera is off: profile icon, name, label.
+    function renderCameraOffAvatar(ph, name) {
+      ph.textContent = "";
+      const NS = "http://www.w3.org/2000/svg";
+      const wrap = document.createElement("div"); wrap.className = "avatarOff";
+      const svg = document.createElementNS(NS, "svg"); svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true");
+      const head = document.createElementNS(NS, "circle"); head.setAttribute("cx", "12"); head.setAttribute("cy", "8.5"); head.setAttribute("r", "3.75");
+      const shoulders = document.createElementNS(NS, "path"); shoulders.setAttribute("d", "M4.5 20c1.4-3.6 4.2-5.25 7.5-5.25s6.1 1.65 7.5 5.25");
+      svg.append(head, shoulders);
+      const nameEl = document.createElement("div"); nameEl.textContent = name || "";
+      const label = document.createElement("div"); label.textContent = "Kamera av";
+      wrap.append(svg, nameEl, label);
+      ph.appendChild(wrap);
+    }
+    // Keep the local tile's mic badge and camera-off placeholder in sync with track state.
+    function syncLocalTileUi() {
+      if (!state) return;
+      const rec = tiles.get(tileKey("local", "camera")); if (!rec) return;
+      const audioTracks = state.localStream ? state.localStream.getAudioTracks() : [];
+      const videoTracks = state.localStream ? state.localStream.getVideoTracks() : [];
+      const micOn = audioTracks.some(t => t.enabled);
+      rec.mutedBadge.style.display = micOn ? "none" : "block";
+      if (videoTracks.length === 0) { rec.ph.textContent = "Ingen kamerabild"; rec.ph.style.display = "flex"; }
+      else if (!videoTracks.some(t => t.enabled && t.readyState === "live")) { renderCameraOffAvatar(rec.ph, state.localDisplayName || "Du"); rec.ph.style.display = "flex"; }
+      else { rec.ph.textContent = ""; rec.ph.style.display = "none"; }
+    }
+    function refreshParticipantMediaUi(peerId) {
+      if (!state) return;
+      const p = state.participants.get(peerId); if (!p) return;
+      const rec = tiles.get(tileKey(peerId, "camera")); if (!rec) return;
+      rec.mutedBadge.style.display = p.micMuted ? "block" : "none";
+      const hasVideo = !!(p.stream && p.stream.getVideoTracks().length);
+      if (p.cameraOff) { renderCameraOffAvatar(rec.ph, p.displayName || peerId); rec.ph.style.display = "flex"; }
+      else if (!hasVideo) { rec.ph.textContent = "Väntar på video..."; rec.ph.style.display = "flex"; }
+      else { rec.ph.textContent = ""; rec.ph.style.display = "none"; }
+    }
     function setupCameraMediaConn(conn) {
       if (!state) { closeMc(conn); return; }
       const remotePeerId = conn.peer; const p = ensureParticipant(remotePeerId);
@@ -874,7 +1064,7 @@
       const type = data.type;
       if (type === "announce") {
         const peerId = safePeerId(data.peerId) || fromPeerId; const name = safeName(data.displayName, peerId);
-        ensureParticipant(peerId, name, data.isGuest === true); updateCount(); if (state.isCoordinator) broadcastRoster();
+        ensureParticipant(peerId, name, data.isGuest === true); ensureTile(peerId, "camera", name); updateCount(); if (state.isCoordinator) broadcastRoster();
         const localId = state.localPeer && state.localPeer.id;
         if (localId && localId > fromPeerId) {
           const p = state.participants.get(fromPeerId);
@@ -915,20 +1105,41 @@
           const key = tileKey(peerId, "screen"); const rec = tiles.get(key); if (rec) { try{rec.video.pause();}catch{} rec.video.srcObject=null; rec.tile.remove(); tiles.delete(key); if (spotlightId===key) spotlightId=null; layoutTiles(); } updateCount(); }
         return;
       }
+      if (type === "media-state") {
+        // Remote peer reports its mic/camera state. Only update known
+        // participants: a late packet must not resurrect a peer that already
+        // left (announce always precedes media-state on the same conn).
+        const p = state.participants.get(fromPeerId);
+        if (!p) return;
+        const micMuted = data.micMuted === true;
+        const cameraOn = data.cameraOn === true;
+        if (p.micMuted === micMuted && p.cameraOff === !cameraOn) return;
+        p.micMuted = micMuted;
+        p.cameraOff = !cameraOn;
+        refreshParticipantMediaUi(fromPeerId);
+        return;
+      }
+      if (type === "quality-request") {
+        // Remote peer asks us to cap the resolution/bitrate of our video
+        // senders toward it. Validate against the known quality ladder.
+        if (!QUALITY_MAX_HEIGHTS.includes(data.maxHeight)) return;
+        capVideoSenderForPeer(fromPeerId, data.maxHeight);
+        return;
+      }
       if (type === "leave" || type === "peer-left") { const peerId = safePeerId(data.peerId) || fromPeerId; removeParticipant(peerId); if (state.isCoordinator) broadcastRoster(); updateCount(); }
     }
     function setupDataConn(conn) {
       const remotePeerId = conn.peer; if (!state) return;
       if (remotePeerId === coordinatorIdFor(state.roomId)) {
         state.coordinatorConn = conn;
-        conn.on("open", () => { if (!state) return; safeSend(conn, { type: "announce", peerId: state.localPeer.id, displayName: state.localDisplayName, isGuest: true }); if (state.screenStream) safeSend(conn, { type: "screen-start", peerId: state.localPeer.id, displayName: state.localDisplayName }); });
+        conn.on("open", () => { if (!state) return; safeSend(conn, { type: "announce", peerId: state.localPeer.id, displayName: state.localDisplayName, isGuest: true }); safeSend(conn, localMediaStatePayload()); if (state.screenStream) safeSend(conn, { type: "screen-start", peerId: state.localPeer.id, displayName: state.localDisplayName }); });
         conn.on("data", (d) => handleDataMessage(remotePeerId, d));
         conn.on("close", () => { if (state && state.coordinatorConn === conn) state.coordinatorConn = null; if (state && !state.intentionalHangup && !state.isCoordinator) scheduleCoordinatorTakeover(); });
         conn.on("error", (err) => console.warn("coord dc error", err)); return;
       }
       const meta = conn.metadata || {}; if (meta && meta.probe) { conn.on("open", () => { try { conn.close(); } catch {} }); conn.on("error", () => {}); return; }
       const p = ensureParticipant(remotePeerId); if (p.dataConn && p.dataConn !== conn) closeDc(p.dataConn); p.dataConn = conn;
-      conn.on("open", () => { if (!state) return; safeSend(conn, { type: "announce", peerId: state.localPeer.id, displayName: state.localDisplayName, isGuest: true }); if (state.screenStream) safeSend(conn, { type: "screen-start", peerId: state.localPeer.id, displayName: state.localDisplayName }); if (state.isCoordinator) broadcastRoster(); });
+      conn.on("open", () => { if (!state) return; safeSend(conn, { type: "announce", peerId: state.localPeer.id, displayName: state.localDisplayName, isGuest: true }); safeSend(conn, localMediaStatePayload()); if (state.screenStream) safeSend(conn, { type: "screen-start", peerId: state.localPeer.id, displayName: state.localDisplayName }); if (state.isCoordinator) broadcastRoster(); });
       conn.on("data", (d) => handleDataMessage(remotePeerId, d));
       conn.on("close", () => { const rp = state && state.participants.get(remotePeerId); if (rp && rp.dataConn === conn) rp.dataConn = null; if (state && state.isCoordinator) { const rp2 = state.participants.get(remotePeerId); if (rp2 && !rp2.mediaConn && !rp2.incomingScreenConn && !rp2.screenConn && !rp2.stream && !rp2.screenStream) { removeParticipant(remotePeerId); broadcastRoster(); } else { broadcastRoster(); } } });
       conn.on("error", (err) => console.warn("dc error", remotePeerId, err));

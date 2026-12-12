@@ -23,6 +23,7 @@ import {
   getPrimaryPeerConnectionForParticipant,
   hangupCall,
   joinRoom,
+  publishLocalMediaState,
   replaceAudioTrackByDevice,
   replaceVideoTrackByDevice,
   sendChatMessage,
@@ -48,6 +49,10 @@ interface TileRecord {
   nameBadge: HTMLDivElement;
   signalBadge: HTMLDivElement;
   mutedBadge: HTMLDivElement;
+  /** Muted-mic SVG badge: shown when this participant's mic is muted. */
+  micBadge: HTMLDivElement;
+  /** True while the tile shows the camera-off avatar placeholder. */
+  cameraOff: boolean;
   placeholder: HTMLDivElement;
   menu: HTMLDivElement;
   volumeWrap: HTMLDivElement | null;
@@ -106,6 +111,10 @@ interface OverlayRuntime {
   statusFlash: NoticeAutoClear | null;
   /** Auto-clears transient invite-popover status messages after 4s. */
   invitePopoverFlash: NoticeAutoClear | null;
+  /** Floating settings popover (device/quality selects) + its outside-click/Escape closers. */
+  settingsPopover: HTMLDivElement | null;
+  settingsCloser: ((e: MouseEvent) => void) | null;
+  settingsEscHandler: ((e: KeyboardEvent) => void) | null;
 }
 
 function el<K extends keyof HTMLElementTagNameMap>(doc: Document, tag: K): HTMLElementTagNameMap[K] {
@@ -154,8 +163,8 @@ function svgEl<K extends keyof SVGElementTagNameMap>(doc: Document, tag: K): SVG
 
 type IconName =
   | "mic" | "micOff" | "video" | "videoOff" | "screen"
-  | "voice" | "fitContain" | "fitFill" | "chat" | "userPlus"
-  | "popout" | "dock" | "minimize" | "expand" | "fullscreen" | "exitFullscreen" | "hangup";
+  | "voice" | "fitContain" | "fitFill" | "chat" | "user" | "userPlus"
+  | "popout" | "dock" | "minimize" | "expand" | "fullscreen" | "exitFullscreen" | "hangup" | "gear";
 
 /** Stroke-based 24x24 icon paths (rendered with stroke=currentColor). */
 const ICON_PATHS: Record<IconName, string[]> = {
@@ -168,6 +177,7 @@ const ICON_PATHS: Record<IconName, string[]> = {
   fitContain: ["M4 4h16v16H4z", "M9 9h6v6H9z"],
   fitFill: ["M8 3H5a2 2 0 0 0-2 2v3", "M21 8V5a2 2 0 0 0-2-2h-3", "M3 16v3a2 2 0 0 0 2 2h3", "M16 21h3a2 2 0 0 0 2-2v-3"],
   chat: ["M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"],
+  user: ["M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z", "M5 21v-1a7 7 0 0 1 14 0v1"],
   userPlus: ["M15 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2", "M8.5 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8z", "M19 8v6", "M22 11h-6"],
   popout: ["M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6", "M15 3h6v6", "M10 14L21 3"],
   dock: ["M12 3v11", "M8 10l4 4 4-4", "M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"],
@@ -176,6 +186,7 @@ const ICON_PATHS: Record<IconName, string[]> = {
   fullscreen: ["M8 3H5a2 2 0 0 0-2 2v3", "M21 8V5a2 2 0 0 0-2-2h-3", "M3 16v3a2 2 0 0 0 2 2h3", "M16 21h3a2 2 0 0 0 2-2v-3"],
   exitFullscreen: ["M8 3v3a2 2 0 0 1-2 2H3", "M21 8h-3a2 2 0 0 1-2-2V3", "M3 16h3a2 2 0 0 1 2 2v3", "M16 21v-3a2 2 0 0 1 2-2h3"],
   hangup: ["M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z", "M3 3l18 18"],
+  gear: ["M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0", "M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"],
 };
 
 function makeIconSvg(doc: Document, name: IconName, size: number): SVGSVGElement {
@@ -249,10 +260,56 @@ function createTile(doc: Document, id: TileId, peerId: string, kind: TileKind, n
   setSignalBadge(doc, signalBadge, 4, "#7ed957", "Lokal");
   const mutedBadge = el(doc, "div"); mutedBadge.textContent = "Tystad lokalt";
   setStyles(mutedBadge, { position: "absolute", right: "8px", top: "8px", fontSize: "10px", color: "#ffcf99", backgroundColor: "rgba(15,20,28,0.82)", padding: "2px 6px", borderRadius: "4px", display: "none", border: "1px solid rgba(255,255,255,0.08)" });
+  // Muted-mic badge: shown when this participant's microphone is muted (their
+  // own media-state report for remote tiles, local track state for the local tile).
+  const micBadge = el(doc, "div");
+  micBadge.title = "Mikrofon av";
+  micBadge.setAttribute("aria-label", "Mikrofon av");
+  micBadge.appendChild(makeIconSvg(doc, "micOff", 14));
+  setStyles(micBadge, { position: "absolute", left: "8px", top: "8px", display: "none", alignItems: "center", justifyContent: "center", color: "#ffcf99", backgroundColor: "rgba(15,20,28,0.82)", padding: "3px 5px", borderRadius: "4px", border: "1px solid rgba(255,255,255,0.08)", pointerEvents: "none" });
   const menu = el(doc, "div");
   setStyles(menu, { position: "absolute", left: "8px", top: "8px", display: "none", flexDirection: "column", gap: "4px", backgroundColor: "rgba(20,28,38,0.96)", border: "1px solid #3d6c8f", borderRadius: "4px", padding: "6px", zIndex: "20", minWidth: "170px", boxShadow: "0 6px 18px rgba(0,0,0,0.5)" });
-  tile.append(video, placeholder, nameBadge, signalBadge, mutedBadge, menu);
-  return { id, peerId, kind, tile, video, nameBadge, signalBadge, mutedBadge, placeholder, menu, volumeWrap: null, displayName: name, isGuest };
+  tile.append(video, placeholder, nameBadge, signalBadge, mutedBadge, micBadge, menu);
+  return { id, peerId, kind, tile, video, nameBadge, signalBadge, mutedBadge, micBadge, cameraOff: false, placeholder, menu, volumeWrap: null, displayName: name, isGuest };
+}
+
+/**
+ * Camera-off placeholder: centered profile avatar, display name and "Kamera av".
+ * Shown on local and remote camera tiles whose video track is disabled, replacing
+ * the empty black box. Built with DOM APIs only (no innerHTML).
+ */
+function setCameraOffPlaceholder(doc: Document, rec: TileRecord): void {
+  rec.placeholder.replaceChildren();
+  setStyles(rec.placeholder, { flexDirection: "column", gap: "6px", backgroundColor: "#0e141b" });
+  const avatar = makeIconSvg(doc, "user", 44);
+  avatar.style.color = "#5c6773";
+  const name = el(doc, "div");
+  name.textContent = rec.displayName;
+  setStyles(name, { fontSize: "12px", color: "#c7d5e0", maxWidth: "90%", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" });
+  const label = el(doc, "div");
+  label.textContent = "Kamera av";
+  setStyles(label, { fontSize: "10px", color: "#8f98a0" });
+  rec.placeholder.append(avatar, name, label);
+  rec.placeholder.style.display = "flex";
+  rec.cameraOff = true;
+}
+
+/** Restores a camera tile's placeholder to plain waiting text after camera-off. */
+function clearCameraOffPlaceholder(rec: TileRecord, waitingText: string): void {
+  rec.placeholder.textContent = waitingText;
+  setStyles(rec.placeholder, { flexDirection: "", backgroundColor: "transparent" });
+  rec.cameraOff = false;
+  // Hide the placeholder entirely when a live, enabled video stream is attached.
+  const stream = rec.video.srcObject as MediaStream | null;
+  const hasLiveVideo = !!stream && stream.getVideoTracks().some((t) => t.readyState === "live" && !t.muted);
+  rec.placeholder.style.display = hasLiveVideo ? "none" : "flex";
+}
+
+/** Keeps a camera tile's camera-off placeholder in sync with the participant state. */
+function syncCameraOffPlaceholder(rt: OverlayRuntime, rec: TileRecord, cameraOff: boolean): void {
+  if (rec.kind !== "camera") return;
+  if (cameraOff && !rec.cameraOff) setCameraOffPlaceholder(rt.win.document, rec);
+  else if (!cameraOff && rec.cameraOff) clearCameraOffPlaceholder(rec, rec.peerId === "local" ? "Ingen kamerabild" : "Väntar på video...");
 }
 
 async function applySinkId(video: HTMLVideoElement, sinkId: string): Promise<void> {
@@ -301,12 +358,15 @@ function attachStreamToVideo(win: PopupWindow, rec: TileRecord, stream: MediaStr
   };
   tryPlay();
   if (!isLocal) void applySinkId(video, sinkId);
-  video.onloadedmetadata = () => { tryPlay(); if (stream.getVideoTracks().length > 0 || stream.getAudioTracks().length > 0) rec.placeholder.style.display = "none"; };
-  if (video.readyState >= 1 && (stream.getVideoTracks().length > 0 || stream.getAudioTracks().length > 0)) rec.placeholder.style.display = "none";
+  // While a camera-off placeholder is shown it must stay visible even though the
+  // stream technically carries (disabled/black) video tracks.
+  const keepPlaceholder = () => rec.cameraOff;
+  video.onloadedmetadata = () => { tryPlay(); if (!keepPlaceholder() && (stream.getVideoTracks().length > 0 || stream.getAudioTracks().length > 0)) rec.placeholder.style.display = "none"; };
+  if (!keepPlaceholder() && video.readyState >= 1 && (stream.getVideoTracks().length > 0 || stream.getAudioTracks().length > 0)) rec.placeholder.style.display = "none";
   for (const t of stream.getTracks()) {
-    t.onunmute = () => { rec.placeholder.style.display = "none"; tryPlay(); };
-    t.onmute = () => { if (stream.getVideoTracks().every(v => !v.enabled || v.muted) && stream.getAudioTracks().length === 0) rec.placeholder.style.display = "flex"; };
-    t.onended = () => { if (stream.getTracks().every(x => x.readyState === "ended")) rec.placeholder.style.display = "flex"; };
+    t.onunmute = () => { if (!keepPlaceholder()) rec.placeholder.style.display = "none"; tryPlay(); };
+    t.onmute = () => { if (!keepPlaceholder() && stream.getVideoTracks().every(v => !v.enabled || v.muted) && stream.getAudioTracks().length === 0) rec.placeholder.style.display = "flex"; };
+    t.onended = () => { if (!keepPlaceholder() && stream.getTracks().every(x => x.readyState === "ended")) rec.placeholder.style.display = "flex"; };
   }
   if (isLocal && rec.kind === "camera" && stream.getVideoTracks().length > 0) {
     win.setTimeout(async () => {
@@ -315,7 +375,7 @@ function attachStreamToVideo(win: PopupWindow, rec: TileRecord, stream: MediaStr
         const root = video.closest("[data-sw-root]") as HTMLElement | null;
         const notice = root?.querySelector("[data-sw-notice]") as HTMLDivElement | null;
         const noticeText = notice?.querySelector("[data-sw-notice-text]") as HTMLDivElement | null;
-        const camSelect = root?.querySelectorAll("select")[1] as HTMLSelectElement | undefined;
+        const camSelect = root?.querySelector('select[data-sw-select="camera"]') as HTMLSelectElement | null;
         if (camSelect && camSelect.options.length > 1 && !autoWin.__swCamAutoSwitched) {
           const options = Array.from(camSelect.options).map((o) => o.value).filter(Boolean);
           const cur = camSelect.value;
@@ -374,8 +434,13 @@ function layoutTiles(rt: OverlayRuntime): void {
   const rect = grid.getBoundingClientRect();
   const { columns, rows } = computeGridLayout(all.length || 1, rect.width || 640, rect.height || 360);
   setStyles(grid, { display: "grid", gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`, gridTemplateRows: `repeat(${rows}, minmax(0, 1fr))`, gap: "8px", position: "relative", height: "100%", alignItems: "stretch" });
+  // With more than 2 participants in the call, camera-off tiles shrink so the
+  // live cameras get more visual weight.
+  const distinctPeers = new Set(all.map((t) => t.peerId)).size;
+  const shrinkCameraOff = distinctPeers > 2;
   for (const t of all) {
-    setStyles(t.tile, { position: "relative", width: "100%", height: "100%", minHeight: "0", aspectRatio: "auto", border: "1px solid #2a475e" });
+    const shrink = shrinkCameraOff && t.kind === "camera" && t.cameraOff;
+    setStyles(t.tile, { position: "relative", width: "100%", height: shrink ? "55%" : "100%", minHeight: "0", aspectRatio: "auto", border: "1px solid #2a475e", alignSelf: shrink ? "center" : "stretch" });
   }
 }
 
@@ -588,7 +653,7 @@ function rebindGridObserver(rt: OverlayRuntime): void {
   } catch { /* ignore */ }
 }
 
-function buildOverlay(doc: Document, roomId: string): { handle: OverlayHandle; hangupBtn: HTMLButtonElement; inviteBtn: HTMLButtonElement; roomBadge: HTMLButtonElement; timerEl: HTMLDivElement; header: HTMLDivElement; controls: HTMLDivElement; bodyEl: HTMLDivElement; title: HTMLDivElement; popoutBtn: HTMLButtonElement; minimizeBtn: HTMLButtonElement; micBtnMin: HTMLButtonElement; fullscreenBtn: HTMLButtonElement; voiceBtn: HTMLButtonElement; fitBtn: HTMLButtonElement; camQualitySel: HTMLSelectElement; screenQualitySel: HTMLSelectElement; } {
+function buildOverlay(doc: Document, roomId: string): { handle: OverlayHandle; hangupBtn: HTMLButtonElement; inviteBtn: HTMLButtonElement; roomBadge: HTMLButtonElement; timerEl: HTMLDivElement; header: HTMLDivElement; controls: HTMLDivElement; bodyEl: HTMLDivElement; title: HTMLDivElement; popoutBtn: HTMLButtonElement; minimizeBtn: HTMLButtonElement; micBtnMin: HTMLButtonElement; fullscreenBtn: HTMLButtonElement; voiceBtn: HTMLButtonElement; fitBtn: HTMLButtonElement; camQualitySel: HTMLSelectElement; screenQualitySel: HTMLSelectElement; settingsBtn: HTMLButtonElement; settingsPop: HTMLDivElement; } {
   const root = el(doc, "div"); root.id = "steam-webrtc-overlay"; root.setAttribute("data-sw-root", "1");
   setStyles(root, { position: "fixed", right: "20px", bottom: "20px", width: "min(920px, calc(100vw - 40px))", maxHeight: "calc(100vh - 40px)", backgroundColor: "#171a21", border: "1px solid #2a475e", borderRadius: "6px", boxShadow: "0 12px 32px rgba(0,0,0,0.7)", zIndex: "2147483000", color: "#c7d5e0", fontFamily: '"Motiva Sans", Arial, sans-serif', overflow: "hidden", display: "flex", flexDirection: "column", boxSizing: "border-box" });
   const header = el(doc, "div");
@@ -629,9 +694,17 @@ function buildOverlay(doc: Document, roomId: string): { handle: OverlayHandle; h
   const fitBtn = makeButton(doc, "Anpassa", "#2a475e"); styleIconButton(fitBtn); setIconButton(fitBtn, "fitContain", "Anpassa");
   const micSel = makeSelect(doc, "Mikrofon"); const camSel = makeSelect(doc, "Kamera"); const speakerSel = makeSelect(doc, "Högtalare");
   const camQualitySel = makeSelect(doc, "Kamerakvalitet"); const screenQualitySel = makeSelect(doc, "Skärmkvalitet");
-  controls.append(voiceBtn, muteBtn, cameraBtn, screenBtn, fitBtn, micSel.wrap, camSel.wrap, speakerSel.wrap, camQualitySel.wrap, screenQualitySel.wrap);
-  body.append(statusEl, noticeEl, videoGrid, controls); root.append(header, body);
-  return { handle: { root, statusEl, videoGrid, muteBtn, cameraBtn, screenBtn, fullscreenBtn, micSelect: micSel.select, camSelect: camSel.select, speakerSelect: speakerSel.select, camQualitySel: camQualitySel.select, screenQualitySel: screenQualitySel.select, noticeEl, destroy: () => root.remove() }, hangupBtn, inviteBtn, roomBadge, timerEl, header, controls, bodyEl: body, title, popoutBtn, minimizeBtn, micBtnMin, fullscreenBtn, voiceBtn, fitBtn, camQualitySel: camQualitySel.select, screenQualitySel: screenQualitySel.select };
+  camSel.select.setAttribute("data-sw-select", "camera");
+  // Device/quality selects live in a floating settings popover (gear button), not the toolbar row.
+  const settingsBtn = makeButton(doc, "Inställningar", "#2a475e"); settingsBtn.style.border = "1px solid #3d6c8f"; styleIconButton(settingsBtn); setIconButton(settingsBtn, "gear", "Inställningar");
+  settingsBtn.setAttribute("data-sw-settings-btn", "1");
+  const settingsPop = el(doc, "div"); settingsPop.setAttribute("data-sw-settings-pop", "1");
+  setStyles(settingsPop, { position: "absolute", right: "12px", bottom: "48px", display: "none", flexDirection: "column", gap: "8px", padding: "10px", backgroundColor: "#1b2838", border: "1px solid #3d6c8f", borderRadius: "4px", boxShadow: "0 10px 24px rgba(0,0,0,0.6)", zIndex: "40", minWidth: "220px", maxWidth: "calc(100% - 24px)", maxHeight: "240px", overflowY: "auto" });
+  for (const w of [micSel.wrap, camSel.wrap, speakerSel.wrap, camQualitySel.wrap, screenQualitySel.wrap]) { w.style.flex = "0 0 auto"; w.style.width = "100%"; }
+  settingsPop.append(micSel.wrap, camSel.wrap, speakerSel.wrap, camQualitySel.wrap, screenQualitySel.wrap);
+  controls.append(voiceBtn, muteBtn, cameraBtn, screenBtn, fitBtn, settingsBtn);
+  body.append(statusEl, noticeEl, videoGrid, controls, settingsPop); root.append(header, body);
+  return { handle: { root, statusEl, videoGrid, muteBtn, cameraBtn, screenBtn, fullscreenBtn, micSelect: micSel.select, camSelect: camSel.select, speakerSelect: speakerSel.select, camQualitySel: camQualitySel.select, screenQualitySel: screenQualitySel.select, noticeEl, destroy: () => root.remove() }, hangupBtn, inviteBtn, roomBadge, timerEl, header, controls, bodyEl: body, title, popoutBtn, minimizeBtn, micBtnMin, fullscreenBtn, voiceBtn, fitBtn, camQualitySel: camQualitySel.select, screenQualitySel: screenQualitySel.select, settingsBtn, settingsPop };
 }
 
 function addMenuButton(doc: Document, menu: HTMLDivElement, label: string, onClick: () => void): HTMLButtonElement {
@@ -764,6 +837,32 @@ function ensureRoomChat(rt: OverlayRuntime, doc: Document): NonNullable<OverlayR
 }
 
 function closeAllMenus(rt: OverlayRuntime): void { for (const t of rt.tiles.values()) t.menu.style.display = "none"; }
+
+/**
+ * Floating settings popover for the device/quality selects: toggled by the gear
+ * button in the bottom bar, closed on outside click or Escape. The popover node
+ * itself lives inside the overlay body, so it is removed together with the root.
+ */
+function setupSettingsPopover(rt: OverlayRuntime, gearBtn: HTMLButtonElement, pop: HTMLDivElement): void {
+  const doc = rt.win.document;
+  const close = (): void => { pop.style.display = "none"; };
+  gearBtn.onclick = (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (pop.style.display === "flex") close(); else pop.style.display = "flex";
+  };
+  rt.settingsCloser = (e: MouseEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (!target) return;
+    if (target.closest("[data-sw-settings-pop]") || target.closest("[data-sw-settings-btn]")) return;
+    close();
+  };
+  doc.addEventListener("click", rt.settingsCloser, true);
+  rt.settingsEscHandler = (e: KeyboardEvent) => {
+    if (e.key === "Escape" && pop.style.display === "flex") { e.preventDefault(); e.stopPropagation(); close(); }
+  };
+  doc.addEventListener("keydown", rt.settingsEscHandler, true);
+  rt.settingsPopover = pop;
+}
 
 /**
  * Per-participant incoming quality limiter: a select on every remote tile that
@@ -1193,7 +1292,7 @@ export async function openCallOverlay(
   }
   setAllVideosamtalButtonsEnabled(false);
 
-  const { handle, hangupBtn, inviteBtn, roomBadge, timerEl, header, controls, bodyEl, title, popoutBtn, minimizeBtn, micBtnMin, fullscreenBtn, voiceBtn, fitBtn } = buildOverlay(doc, roomId);
+  const { handle, hangupBtn, inviteBtn, roomBadge, timerEl, header, controls, bodyEl, title, popoutBtn, minimizeBtn, micBtnMin, fullscreenBtn, voiceBtn, fitBtn, settingsBtn, settingsPop } = buildOverlay(doc, roomId);
   const noticeText = handle.noticeEl.querySelector("[data-sw-notice-text]") as HTMLDivElement | null;
   const setNotice = (msg: string | null) => {
     const text = (msg || "").trim();
@@ -1208,6 +1307,7 @@ export async function openCallOverlay(
     handle, win, roomId, tiles: new Map(), spotlightId: null, fullscreen: false, minimized: false, videoFit: "contain", statsTimer: null, callTimer: null, callStartedAt: Date.now(),
     menuCloser: null, miniChat: null, localDisplayName, selectedSpeakerId: "", audioMeters: new Map(), activeSpeakerPeerId: null,
     idleTimer: null, controlsVisible: true, keyHandler: null, fsHandler: null, webkitFsHandler: null, invitePopover: null, invitedFriends: new Set(), gridObserver: null, resizeHandler: null, deviceChangeHandler: null, statusFlash: null, invitePopoverFlash: null,
+    settingsPopover: null, settingsCloser: null, settingsEscHandler: null,
     roomChat: null, openRoomChat: null, getState: null,
   };
 
@@ -1224,6 +1324,7 @@ export async function openCallOverlay(
 
   rt.menuCloser = (e: MouseEvent) => { const target = e.target as HTMLElement | null; if (!target || target.closest("[data-tile-id]") || target.closest("button,input,select")) return; closeAllMenus(rt); };
   doc.addEventListener("click", rt.menuCloser, true);
+  setupSettingsPopover(rt, settingsBtn, settingsPop);
 
   const localCam = createTile(doc, tileId("local", "camera"), "local", "camera", `${localDisplayName} (du)`);
   rt.tiles.set(localCam.id, localCam);
@@ -1248,6 +1349,19 @@ export async function openCallOverlay(
     const muted = handle.muteBtn.getAttribute("data-muted") === "1";
     setIconButton(micBtnMin, muted ? "micOff" : "mic", muted ? "Mikrofon av – aktivera" : "Mikrofon på – tysta");
     micBtnMin.style.backgroundColor = handle.muteBtn.style.backgroundColor || "#2a475e";
+  };
+
+  // Keeps the local tile's muted-mic badge and camera-off placeholder in sync
+  // with the local stream's track state.
+  const syncLocalTileMediaState = (): void => {
+    const rec = rt.tiles.get(tileId("local", "camera"));
+    if (!rec) return;
+    const audio = currentState?.localStream?.getAudioTracks() || [];
+    const video = currentState?.localStream?.getVideoTracks() || [];
+    const micOn = audio.some((t) => t.enabled && t.readyState === "live");
+    const camOn = video.some((t) => t.enabled && t.readyState === "live");
+    rec.micBadge.style.display = micOn ? "none" : "inline-flex";
+    syncCameraOffPlaceholder(rt, rec, !camOn);
   };
 
   const setMinimized = (min: boolean): void => {
@@ -1570,6 +1684,11 @@ export async function openCallOverlay(
     if (rt.webkitFsHandler) doc.removeEventListener("webkitfullscreenchange", rt.webkitFsHandler as EventListener);
     if (rt.menuCloser) doc.removeEventListener("click", rt.menuCloser, true);
     if (rt.keyHandler) doc.removeEventListener("keydown", rt.keyHandler, true);
+    if (rt.settingsCloser) doc.removeEventListener("click", rt.settingsCloser, true);
+    if (rt.settingsEscHandler) doc.removeEventListener("keydown", rt.settingsEscHandler, true);
+    rt.settingsCloser = null;
+    rt.settingsEscHandler = null;
+    rt.settingsPopover = null;
     handle.root.removeEventListener("mousemove", onActivity);
     handle.root.removeEventListener("mousedown", onActivity);
     handle.root.removeEventListener("keydown", onActivity);
@@ -1647,6 +1766,7 @@ export async function openCallOverlay(
         } else if (ev.type === "local-stream") {
           const rec = rt.tiles.get(tileId("local", "camera")); if (rec) attachStreamToVideo(win, rec, ev.stream, true, rt.selectedSpeakerId);
           ensureAudioMeter(rt, "local", ev.stream);
+          syncLocalTileMediaState();
         } else if (ev.type === "local-screen") {
           const id = tileId("local", "screen"); const existingTile = rt.tiles.get(id);
           if (ev.stream) {
@@ -1683,12 +1803,19 @@ export async function openCallOverlay(
           const state = currentState;
           if (state) {
             for (const [peerId, p] of state.participants.entries()) {
+              // Every connected peer gets a camera tile immediately, even when
+              // their camera is off (avatar + "Kamera av" placeholder).
+              if (!rt.tiles.has(tileId(peerId, "camera"))) ensureRemoteTile(peerId, "camera", p.displayName);
               for (const kind of ["camera", "screen"] as TileKind[]) {
                 const rec = rt.tiles.get(tileId(peerId, kind));
                 if (rec) {
                   rec.displayName = p.displayName + (kind === "screen" ? " (skärm)" : "");
                   rec.nameBadge.textContent = rec.displayName;
                   if (rec.isGuest !== p.isGuest) { rec.isGuest = p.isGuest; setupTileMenu(rt, rec); }
+                  // Muted-mic badge + camera-off placeholder from the peer's
+                  // media-state report.
+                  rec.micBadge.style.display = p.audioMuted ? "inline-flex" : "none";
+                  if (kind === "camera") syncCameraOffPlaceholder(rt, rec, p.videoMuted === true);
                 }
               }
             }
@@ -1705,6 +1832,7 @@ export async function openCallOverlay(
 
     // Make local meter available once local stream exists
     if (currentState?.localStream) ensureAudioMeter(rt, "local", currentState.localStream);
+    syncLocalTileMediaState();
     syncVoiceBtn();
 
     // Active speaker poll
@@ -1726,6 +1854,8 @@ export async function openCallOverlay(
         setIconButton(handle.muteBtn, enabled ? "mic" : "micOff", enabled ? "Mikrofon: PÅ" : "Mikrofon: AV");
         handle.muteBtn.style.backgroundColor = enabled ? "#2a475e" : "#6b4f1d";
         syncMicBtn();
+        publishLocalMediaState(currentState);
+        syncLocalTileMediaState();
         if (currentState.localStream) ensureAudioMeter(rt, "local", currentState.localStream);
       } catch (err) {
         const e = err as { name?: string; message?: string } | null;
@@ -1744,7 +1874,9 @@ export async function openCallOverlay(
         const enabled = !tracks[0].enabled; for (const t of tracks) t.enabled = enabled;
         setIconButton(handle.cameraBtn, enabled ? "video" : "videoOff", enabled ? "Kamera: PÅ" : "Kamera: AV");
         handle.cameraBtn.style.backgroundColor = enabled ? "#2a475e" : "#6b4f1d";
-        const localRec = rt.tiles.get(tileId("local", "camera")); if (localRec) { localRec.placeholder.style.display = enabled ? "none" : "flex"; if (currentState.localStream) attachStreamToVideo(win, localRec, currentState.localStream, true, rt.selectedSpeakerId); }
+        const localRec = rt.tiles.get(tileId("local", "camera")); if (localRec && currentState.localStream) attachStreamToVideo(win, localRec, currentState.localStream, true, rt.selectedSpeakerId);
+        publishLocalMediaState(currentState);
+        syncLocalTileMediaState();
       } catch (err) {
         const e = err as { name?: string; message?: string } | null;
         setNotice(`Kamerafel: ${e?.name || "Error"}: ${e?.message || String(err)}`);
@@ -1764,8 +1896,7 @@ export async function openCallOverlay(
         const e = err as { name?: string; message?: string } | null;
         const name = e?.name || "Error";
         const message = e?.message || String(err);
-        handle.statusEl.textContent = `Skärmdelning misslyckades: ${name}: ${message}`;
-        handle.statusEl.style.color = "#e06c75";
+        // Single dismissible banner: the notice box only (not the status line).
         setNotice(`Skärmdelning: ${name}: ${message}`);
       } finally { handle.screenBtn.disabled = false; }
     };
@@ -1798,7 +1929,7 @@ export async function openCallOverlay(
     handle.micSelect.onchange = async () => {
       if (!currentState || !handle.micSelect.value) return;
       try { await replaceAudioTrackByDevice(currentState, handle.micSelect.value, win); rt.statusFlash?.show(`Mikrofon bytt (${handle.micSelect.selectedOptions[0]?.textContent || "ok"}).`, true); if (currentState.localStream) ensureAudioMeter(rt, "local", currentState.localStream); }
-      catch (err) { const e = err as { name?: string; message?: string } | null; handle.statusEl.textContent = `Kunde inte byta mikrofon: ${e?.name || "Error"}: ${e?.message || String(err)}`; handle.statusEl.style.color = "#e06c75"; }
+      catch (err) { const e = err as { name?: string; message?: string } | null; setNotice(`Kunde inte byta mikrofon: ${e?.name || "Error"}: ${e?.message || String(err)}`); }
     };
     handle.camSelect.onchange = async (e?: Event) => {
       if (e?.isTrusted) (win as PopupWindow & { __swCamAutoSwitched?: boolean }).__swCamAutoSwitched = false;
@@ -1807,7 +1938,7 @@ export async function openCallOverlay(
         await replaceVideoTrackByDevice(currentState, handle.camSelect.value, win);
         const localRec = rt.tiles.get(tileId("local", "camera")); if (localRec && currentState.localStream) attachStreamToVideo(win, localRec, currentState.localStream, true, rt.selectedSpeakerId);
         rt.statusFlash?.show(`Kamera bytt (${handle.camSelect.selectedOptions[0]?.textContent || "ok"}).`, true);
-      } catch (err) { const e = err as { name?: string; message?: string } | null; handle.statusEl.textContent = `Kunde inte byta kamera: ${e?.name || "Error"}: ${e?.message || String(err)}`; handle.statusEl.style.color = "#e06c75"; }
+      } catch (err) { const e = err as { name?: string; message?: string } | null; setNotice(`Kunde inte byta kamera: ${e?.name || "Error"}: ${e?.message || String(err)}`); }
     };
     handle.speakerSelect.onchange = async () => {
       rt.selectedSpeakerId = handle.speakerSelect.value;

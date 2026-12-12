@@ -22,6 +22,7 @@ import {
   computeQualityBitrateBps,
   computeOutgoingBitrateBps,
   presetToVideoConstraints,
+  SCREEN_QUALITY_PRESETS,
   type QualityMaxHeight,
   type QualityPreset,
 } from "./roomLogic";
@@ -481,6 +482,7 @@ export async function setOutgoingCameraQuality(state: CallState, preset: Quality
  * track plus a sender maxBitrate cap. Returns false when not screen sharing.
  */
 export async function setOutgoingScreenQuality(state: CallState, preset: QualityPreset): Promise<boolean> {
+  state.screenQualityPreset = preset;
   const track = state.screenStream?.getVideoTracks()[0];
   if (!track) return false;
   try { await track.applyConstraints(presetToVideoConstraints(preset)); } catch (err) { console.warn("[SteamWebRTC] Kunde inte ändra skärmkvalitet:", err); }
@@ -649,6 +651,24 @@ function broadcastScreenState(state: CallState, active: boolean): void {
   }
 }
 
+/**
+ * Builds a "media-state" packet describing the local mic/camera state. Derived
+ * from the local stream's tracks: micMuted = no enabled audio track, cameraOn =
+ * at least one enabled video track. Sent to peers on every DataConnection open
+ * and whenever the local user toggles mic/camera.
+ */
+function localMediaStatePacket(state: CallState): { type: "media-state"; micMuted: boolean; cameraOn: boolean } {
+  const audio = state.localStream?.getAudioTracks() || [];
+  const video = state.localStream?.getVideoTracks() || [];
+  return { type: "media-state", micMuted: !audio.some((t) => t.enabled), cameraOn: video.some((t) => t.enabled) };
+}
+
+/** Broadcasts the local mic/camera state to every connected peer. */
+export function publishLocalMediaState(state: CallState | null | undefined): void {
+  if (!state || state.intentionalHangup) return;
+  sendToAllDataChannels(state, localMediaStatePacket(state));
+}
+
 function isObject(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null;
 }
@@ -756,6 +776,22 @@ function handleDataMessage(state: CallState, opts: JoinRoomOptions, fromPeerId: 
     return;
   }
 
+  if (type === "media-state") {
+    // Remote peer reports its mic/camera state. Track it on the participant so
+    // the UI can render muted-mic badges and camera-off placeholders. Only
+    // update known participants: a late packet must not resurrect a peer that
+    // already left (announce always precedes media-state on the same conn).
+    const p = state.participants.get(fromPeerId);
+    if (!p) return;
+    const micMuted = msg.micMuted === true;
+    const cameraOn = msg.cameraOn === true;
+    if (p.audioMuted === micMuted && p.videoMuted === !cameraOn) return;
+    p.audioMuted = micMuted;
+    p.videoMuted = !cameraOn;
+    notifyParticipantsChanged(state);
+    return;
+  }
+
   if (type === "quality-request") {
     // A peer asks us to cap the resolution of the video we send them. Validate
     // the packet and apply the limit exclusively on that peer's connection(s).
@@ -782,6 +818,7 @@ function setupDataConn(state: CallState, opts: JoinRoomOptions, conn: DataConnec
     conn.on("open", () => {
       if (state.intentionalHangup) return;
       safeSend(conn, { type: "announce", peerId: state.localPeer?.id, displayName: state.localDisplayName, isGuest: false });
+      safeSend(conn, localMediaStatePacket(state));
       if (state.screenStream) safeSend(conn, { type: "screen-start", peerId: state.localPeer?.id, displayName: state.localDisplayName });
     });
     conn.on("data", (data: unknown) => handleDataMessage(state, opts, remotePeerId, data));
@@ -811,6 +848,7 @@ function setupDataConn(state: CallState, opts: JoinRoomOptions, conn: DataConnec
   conn.on("open", () => {
     if (state.intentionalHangup) return;
     safeSend(conn, { type: "announce", peerId: state.localPeer?.id, displayName: state.localDisplayName });
+    safeSend(conn, localMediaStatePacket(state));
     if (state.screenStream) {
       safeSend(conn, { type: "screen-start", peerId: state.localPeer?.id, displayName: state.localDisplayName });
     }
@@ -1023,7 +1061,7 @@ export async function replaceAudioTrackByDevice(state: CallState, deviceId: stri
   return outgoing;
 }
 
-export async function getDisplayMediaStream(win: PopupWindow): Promise<MediaStream> {
+export async function getDisplayMediaStream(win: PopupWindow, state: CallState): Promise<MediaStream> {
   const nav = win.navigator as Navigator & {
     mediaDevices?: MediaDevices & {
       getDisplayMedia?: (constraints?: DisplayMediaStreamOptions) => Promise<MediaStream>;
@@ -1034,6 +1072,17 @@ export async function getDisplayMediaStream(win: PopupWindow): Promise<MediaStre
     if (stream.getVideoTracks().length > 0) return stream;
     stopStream(stream);
     throw new Error(message);
+  };
+
+  // Capture is unconstrained (source resolution); the selected screen quality
+  // preset is applied afterwards via applyConstraints + sender setParameters.
+  const applySelectedScreenQuality = (stream: MediaStream): MediaStream => {
+    const track = stream.getVideoTracks()[0];
+    if (!track) return stream;
+    const preset = state.screenQualityPreset;
+    void track.applyConstraints(presetToVideoConstraints(preset)).catch(() => {});
+    capTrackSendersBitrate(state, track, computeOutgoingBitrateBps(preset.maxHeight));
+    return stream;
   };
 
   const grabDesktopCapture = async (): Promise<MediaStream> => {
@@ -1051,7 +1100,7 @@ export async function getDisplayMediaStream(win: PopupWindow): Promise<MediaStre
 
   if (!nav.mediaDevices || typeof nav.mediaDevices.getDisplayMedia !== "function") {
     try {
-      return await grabDesktopCapture();
+      return applySelectedScreenQuality(await grabDesktopCapture());
     } catch (err) {
       const e = err as { name?: string; message?: string } | null;
       throw new Error(`${e?.name || "NotSupportedError"}: ${e?.message || "getDisplayMedia stöds inte i denna miljö. Starta Steam med WebRTC-flaggorna (se scripts/) och kontrollera att PipeWire/portal är aktivt."}`);
@@ -1069,7 +1118,7 @@ export async function getDisplayMediaStream(win: PopupWindow): Promise<MediaStre
   };
 
   try {
-    return await grab({ video: true, audio: false });
+    return applySelectedScreenQuality(await grab({ video: true, audio: false }));
   } catch (err) {
     const first = errorParts(err);
     // NotAllowedError = the user explicitly cancelled the picker: never retry.
@@ -1082,13 +1131,13 @@ export async function getDisplayMediaStream(win: PopupWindow): Promise<MediaStre
     // startup. Try the legacy desktop-capture path immediately.
     console.warn("[SteamWebRTC] getDisplayMedia misslyckades, försöker CEF desktop-capture:", err);
     try {
-      return await grabDesktopCapture();
+      return applySelectedScreenQuality(await grabDesktopCapture());
     } catch (desktopErr) {
-      console.warn("[SteamWebRTC] CEF desktop-capture misslyckades, försöker getDisplayMedia med frameRate:", desktopErr);
+      console.warn("[SteamWebRTC] CEF desktop-capture misslyckades, försöker getDisplayMedia igen:", desktopErr);
     }
 
     try {
-      return await grab({ video: { frameRate: { ideal: 30, max: 60 } }, audio: false });
+      return applySelectedScreenQuality(await grab({ video: true, audio: false }));
     } catch (err2) {
       const second = errorParts(err2);
       console.error("[SteamWebRTC] Skärmdelning misslyckades:", err2);
@@ -1099,7 +1148,7 @@ export async function getDisplayMediaStream(win: PopupWindow): Promise<MediaStre
 
 export async function startScreenShare(state: CallState, win: PopupWindow): Promise<MediaStream | null> {
   if (state.screenStream) return state.screenStream;
-  const screenStream = await getDisplayMediaStream(win);
+  const screenStream = await getDisplayMediaStream(win, state);
   const track = screenStream.getVideoTracks()[0];
   if (!track) {
     stopStream(screenStream);
@@ -1215,6 +1264,7 @@ export async function joinRoom(opts: JoinRoomOptions): Promise<CallState> {
     voiceIsolation: null,
     voiceIsolationEnabled: readVoiceIsolationPreference(opts.win),
     seenChatIds: new Set<string>(),
+    screenQualityPreset: SCREEN_QUALITY_PRESETS[0],
   } as CallState;
   state.opts = opts;
   opts.onStateCreated?.(state);
