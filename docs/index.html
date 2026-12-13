@@ -4,6 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="referrer" content="no-referrer" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' https://unpkg.com; style-src 'self' 'unsafe-inline'; connect-src 'self' wss: https:; img-src 'self' data: blob:; media-src blob: mediastream:; object-src 'none'; base-uri 'self'" />
   <title>Steam WebRTC - Webbgäst</title>
   <style>
     :root{--bg:#0f141b;--panel:#171a21;--panel2:#1b2838;--line:#2a475e;--line2:#3d6c8f;--text:#c7d5e0;--muted:#8f98a0;--accent:#66c0f4;--good:#5ba32b;--warn:#f0c674;--bad:#e06c75;}
@@ -33,6 +34,7 @@
     .tile{position:relative;background:#0e141b;border:1px solid var(--line);border-radius:4px;overflow:hidden;min-height:0;min-width:0}
     .tile video{width:100%;height:100%;object-fit:contain;display:block;background:#0e141b}
     .tile.camera video.cover{object-fit:cover}
+    .tile.camera video.contain{object-fit:contain;background:#0a0f14}
     .tile .ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px;padding:10px;text-align:center;pointer-events:none}
     .tile .name{position:absolute;left:8px;bottom:8px;background:rgba(15,20,28,.78);border:1px solid rgba(255,255,255,.08);padding:3px 7px;border-radius:4px;font-size:11px;max-width:calc(100% - 80px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
     .tile .badges{position:absolute;right:8px;top:8px;display:flex;gap:4px}
@@ -43,10 +45,22 @@
     .tile .menu .mini{font-size:10px;color:var(--muted);padding:2px 2px 4px;border-bottom:1px solid var(--line);margin-bottom:2px}
     .tile .menu button{padding:5px 8px;text-align:left}
     .tile .menu input[type=range]{width:100%}
+    .tile .menu select{width:100%;padding:5px 8px;font-size:12px}
+    .tile.compact{align-self:center;height:55%;min-height:0}
     .controls{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;padding:10px;border-top:1px solid var(--line);background:#141b24;flex-shrink:0;overflow:auto;position:relative}
     .controls label{min-width:150px;flex:1 1 150px}
     .spacer{flex:1 1 auto}
     .hint{color:var(--muted);font-size:11px}
+    .chip{display:inline-flex;align-items:center;gap:6px;background:#101822;border:1px solid var(--line2);border-radius:3px;padding:4px 9px;font-size:11px;color:var(--text);white-space:nowrap}
+    .chip.muted{color:var(--muted)}
+    .chip svg{width:13px;height:13px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:0 0 auto}
+    .chipsRow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto}
+    button.mini{padding:3px 8px;font-size:10px;border-radius:3px}
+    #copyConfirm{opacity:0;transition:opacity .45s ease;margin-left:6px;color:#7ed957;font-size:11px}
+    #copyConfirm.show{opacity:1}
+    button.tool{display:inline-flex;align-items:center;gap:7px}
+    button.tool svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:0 0 auto}
+    button.tool .lbl{font-size:11px;line-height:1.2}
     .settingsPop{display:none;flex-direction:column;gap:8px;position:absolute;right:12px;bottom:56px;background:rgba(20,28,38,.98);border:1px solid var(--line2);border-radius:6px;box-shadow:0 12px 32px rgba(0,0,0,.6);padding:10px;min-width:230px;max-height:300px;overflow-y:auto;z-index:31}
     .settingsPop.open{display:flex}
     .settingsPop label{min-width:0;flex:0 0 auto;flex-direction:row;align-items:center;justify-content:space-between;gap:8px}
@@ -89,23 +103,38 @@
           <button id="joinBtn" class="good">Anslut</button>
           <button id="leaveBtn" class="bad" disabled>Lämna samtal</button>
         </div>
+        <div class="chipsRow" id="chipsRow">
+          <span class="chip" id="roomChip" title="Rumskod">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+            <b id="roomBadgeText">–</b>
+            <button id="copyInviteBtn" class="mini good" title="Kopiera bjudningslänk till urklipp">Kopiera bjudningslänk</button>
+            <span id="copyConfirm" role="status">Kopierat!</span>
+          </span>
+          <span class="chip muted" id="timerChip" title="Samtalstid">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2"/><path d="M9 2h6"/></svg>
+            <b id="callTimerText">0:00</b>
+          </span>
+          <span class="chip muted" id="countChip" title="Deltagare i samtalet">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <b id="countBadgeText">0</b>
+          </span>
+          <button id="chatBtn" class="tool">Rumschatt<span class="chatBadge" id="chatBadge"></span></button>
+        </div>
       </div>
       <div class="statusbar">
         <span id="statusText">Redo.</span>
-        <span id="roomText" class="muted"></span>
-        <span id="countText" class="muted"></span>
       </div>
     </div>
 
     <div class="panel main" id="callPanel">
       <div class="gridWrap" id="gridWrap"><div class="grid" id="grid"></div></div>
       <div class="controls" id="controls">
-        <button id="voiceBtn">Röstisolering: PÅ</button>
-        <button id="chatBtn">Rumschatt<span class="chatBadge" id="chatBadge"></span></button>
-        <button id="micBtn">Mikrofon: PÅ</button>
-        <button id="camBtn">Kamera: PÅ</button>
-        <button id="screenBtn">Dela skärm</button>
-        <button id="fsBtn">Fullskärm</button>
+        <button id="voiceBtn" class="tool" title="Brusreducering, högpass, närvarotopp och brusgrind aktiva." aria-label="Röstisolering"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4"/><path d="M8 7v10"/><path d="M12 4v16"/><path d="M16 7v10"/><path d="M20 10v4"/></svg><span class="lbl">Röstisolering: PÅ</span></button>
+        <button id="micBtn" class="tool" title="Slå på/av mikrofonen" aria-label="Mikrofon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v1a7 7 0 0 1-14 0v-1"/><path d="M12 18v4"/><path d="M8 22h8"/></svg><span class="lbl">Mikrofon: PÅ</span></button>
+        <button id="camBtn" class="tool" title="Slå på/av kameran" aria-label="Kamera"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg><span class="lbl">Kamera: PÅ</span></button>
+        <button id="fitBtn" class="tool" title="Video: fyll rutorn (beskärs)" aria-label="Videoformat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg><span class="lbl">Video: Fyll</span></button>
+        <button id="screenBtn" class="tool" title="Dela hela skärmen fönstret" aria-label="Skärmdelning"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg><span class="lbl">Dela skärm</span></button>
+        <button id="fsBtn" class="tool" title="Visa i fullskärm" aria-label="Fullskärm"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg><span class="lbl">Fullskärm</span></button>
         <button id="settingsBtn" class="icon" title="Inställningar" aria-label="Inställningar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"></path><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg></button>
         <span class="spacer"></span>
         <span class="hint">Klicka på en ruta för volym/visa stort.</span>
@@ -164,8 +193,12 @@
     const grid = $("grid");
     const gridWrap = $("gridWrap");
     const statusText = $("statusText");
-    const roomText = $("roomText");
-    const countText = $("countText");
+    const roomBadgeText = $("roomBadgeText");
+    const countBadgeText = $("countBadgeText");
+    const callTimerText = $("callTimerText");
+    const copyInviteBtn = $("copyInviteBtn");
+    const copyConfirmEl = $("copyConfirm");
+    const fitBtn = $("fitBtn");
     const callPanel = $("callPanel");
     const app = $("app");
     const voiceBtn = $("voiceBtn");
@@ -178,12 +211,12 @@
     const chatClose = $("chatClose");
     const chatStatus = $("chatStatus");
 
-    function validRoomId(id) { return /^[a-f0-9]{12}$/i.test(id) || /^[a-zA-Z0-9_-]{8,32}$/.test(id); }
+    function validRoomId(id) { return /^[a-zA-Z0-9_-]{6,64}$/.test(id); }
     function roomIdFromMaybeUrl(v) {
       const t = (v || "").trim(); if (!t) return "";
-      const m = t.match(/[?&](?:r|room)=([a-zA-Z0-9_-]{8,64})(?![a-zA-Z0-9_-])/); if (m && validRoomId(m[1])) return m[1];
-      const m2 = t.match(/\(Rum:\s*([a-zA-Z0-9_-]{8,64})\)/); if (m2 && validRoomId(m2[1])) return m2[1];
-      const m3 = t.match(/#\/?([a-zA-Z0-9_-]{8,64})(?![a-zA-Z0-9_-])/); if (m3 && validRoomId(m3[1])) return m3[1];
+      const m = t.match(/[?&](?:r|room)=([a-zA-Z0-9_-]{6,64})(?![a-zA-Z0-9_-])/); if (m && validRoomId(m[1])) return m[1];
+      const m2 = t.match(/\(Rum:\s*([a-zA-Z0-9_-]{6,64})\)/); if (m2 && validRoomId(m2[1])) return m2[1];
+      const m3 = t.match(/#\/?([a-zA-Z0-9_-]{6,64})(?![a-zA-Z0-9_-])/); if (m3 && validRoomId(m3[1])) return m3[1];
       if (validRoomId(t)) return t; return t;
     }
     function roomFromLocation() {
@@ -222,6 +255,9 @@
     chatInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); sendRoomChat(); } });
 
     function setStatus(msg, isErr) { statusText.textContent = msg; statusText.className = isErr ? "err" : ""; }
+    // Toolbar buttons carry an inline SVG icon plus a .lbl span; state writes must
+    // target the label only so the icon survives.
+    function setToolLabel(btn, text) { const lbl = btn.querySelector(".lbl"); if (lbl) lbl.textContent = text; else btn.textContent = text; }
     function safeName(v, fallback){ const s = typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g," ").replace(/\s+/g," ").trim() : ""; if(!s) return fallback; return s.slice(0,32); }
     function safePeerId(v){ const s = typeof v === "string" ? v.trim() : ""; return /^[a-zA-Z0-9:_-]{1,128}$/.test(s) ? s : null; }
     function isObject(v){ return !!v && typeof v === "object"; }
@@ -306,7 +342,7 @@
       };
     }
     function setVoiceButton() {
-      voiceBtn.textContent = "Röstisolering: " + (voiceIsolationEnabled ? "PÅ" : "AV");
+      setToolLabel(voiceBtn, "Röstisolering: " + (voiceIsolationEnabled ? "PÅ" : "AV"));
       voiceBtn.style.backgroundColor = voiceIsolationEnabled ? "" : "#6b4f1d";
       voiceBtn.title = voiceIsolationEnabled ? "Brusreducering, högpass, närvarotopp och brusgrind aktiva." : "Rå mikrofonsignal skickas.";
     }
@@ -484,11 +520,51 @@
     }
 
     function updateCount() {
-      if (!state) { countText.textContent = ""; return; }
+      if (!state) { countBadgeText.textContent = "0"; return; }
       const n = 1 + state.participants.size;
-      countText.textContent = n + " i samtalet";
+      countBadgeText.textContent = String(n);
       if (n > 1) { setStatus("Ansluten (" + n + " deltagare)", false); }
       else { setStatus("I rum " + state.roomId + ". Väntar på deltagare...", false); }
+    }
+
+    // Call timer: counts up from join, resets on leave.
+    let callTimerInterval = null; let callStartMs = 0;
+    function fmtCallDuration(ms) {
+      const total = Math.max(0, Math.floor(ms / 1000));
+      const h = Math.floor(total / 3600); const m = Math.floor((total % 3600) / 60); const s = total % 60;
+      const mm = String(m).padStart(h > 0 ? 2 : 1, "0"); const ss = String(s).padStart(2, "0");
+      return h > 0 ? `${h}:${mm}:${ss}` : `${m}:${ss}`;
+    }
+    function startCallTimer() {
+      stopCallTimer(); callStartMs = Date.now(); callTimerText.textContent = "0:00";
+      callTimerInterval = setInterval(() => { callTimerText.textContent = fmtCallDuration(Date.now() - callStartMs); }, 1000);
+    }
+    function stopCallTimer() { if (callTimerInterval) { clearInterval(callTimerInterval); callTimerInterval = null; } callTimerText.textContent = "0:00"; }
+
+    // Copy-invite: puts the full room URL on the clipboard, shows a fading confirmation.
+    let copyConfirmTimer = null;
+    function inviteUrlFor(roomId) {
+      try { const base = location.origin !== "null" && location.protocol !== "file:" ? location.origin + location.pathname : location.href.split("#")[0]; return base + "#" + roomId; } catch { return "#" + roomId; }
+    }
+    async function copyInviteLink() {
+      let rid = state ? state.roomId : (roomInput.value || "").trim();
+      if (!validRoomId(rid)) { setStatus("Ogiltigt rum-ID. Klistra in koden eller länken.", true); return; }
+      const url = inviteUrlFor(rid);
+      let ok = false;
+      try { await navigator.clipboard.writeText(url); ok = true; } catch {}
+      if (!ok) { try { roomInput.value = url; roomInput.select(); ok = document.execCommand("copy"); } catch {} }
+      setStatus(ok ? "Bjudningslänk kopierad." : "Kunde inte kopiera. Länken ligger i rumskoden.", !ok);
+      copyConfirmEl.classList.add("show");
+      if (copyConfirmTimer) clearTimeout(copyConfirmTimer);
+      copyConfirmTimer = setTimeout(() => { copyConfirmEl.classList.remove("show"); copyConfirmTimer = null; }, 4000);
+    }
+
+    // Video fit/fill toggle for camera tiles: cover (fill, crops) vs contain (fit, letterboxed).
+    let videoFillMode = true;
+    function applyVideoFitMode() {
+      for (const t of tiles.values()) { if (t.kind !== "camera") continue; t.video.classList.toggle("cover", videoFillMode); t.video.classList.toggle("contain", !videoFillMode); }
+      fitBtn.title = videoFillMode ? "Video: fyll rutorn (beskärs)" : "Video: passa hela bilden (bokstavsband)";
+      const lbl = fitBtn.querySelector(".lbl"); if (lbl) lbl.textContent = videoFillMode ? "Video: Fyll" : "Video: Passa";
     }
 
     function computeGridLayout(count, width, height) {
@@ -510,7 +586,7 @@
       const key = tileKey(peerId, kind);
       const tile = document.createElement("div"); tile.className = "tile " + (kind === "screen" ? "screen" : "camera"); tile.dataset.key = key;
       const video = document.createElement("video"); video.autoplay = true; video.playsInline = true; video.muted = (peerId === "local"); if (peerId === "local" && kind === "camera") video.style.transform = "scaleX(-1)";
-      video.className = (kind === "screen") ? "" : "cover";
+      video.className = (kind === "screen") ? "" : (videoFillMode ? "cover" : "contain");
       const ph = document.createElement("div"); ph.className = "ph"; ph.textContent = peerId === "local" ? (kind === "screen" ? "Din skärm" : "Ingen kamerabild") : (kind === "screen" ? "Väntar på skärm..." : "Väntar på video...");
       const nameEl = document.createElement("div"); nameEl.className = "name"; nameEl.textContent = name;
       const badges = document.createElement("div"); badges.className = "badges"; const mutedBadge = document.createElement("div"); mutedBadge.className = "badge"; mutedBadge.textContent = "Tystad"; mutedBadge.style.display = "none"; badges.appendChild(mutedBadge);
@@ -523,6 +599,10 @@
         muteBtn.onclick = (e) => { e.stopPropagation(); video.muted = !video.muted; mutedBadge.style.display = video.muted ? "block" : "none"; muteBtn.textContent = video.muted ? "Slå på ljud" : "Tysta"; };
         vol.oninput = () => { const v = Math.max(0, Math.min(100, Number(vol.value))) / 100; video.volume = v; if (v > 0 && video.muted) { video.muted = false; mutedBadge.style.display = "none"; muteBtn.textContent = "Tysta"; } volVal.textContent = Math.round(v*100) + "%"; };
         vol.onclick = (e)=>e.stopPropagation();
+        const qRow = document.createElement("div"); qRow.className = "volrow"; const qLab = document.createElement("span"); qLab.textContent = "Kvalitet"; qRow.appendChild(qLab);
+        const qSel = document.createElement("select"); fillQualitySelect(qSel, INCOMING_QUALITY_OPTIONS);
+        qSel.onchange = () => { const mh = Number(qSel.value); if (!QUALITY_MAX_HEIGHTS.includes(mh)) return; const p = state && state.participants.get(peerId); safeSend(p && p.dataConn, { type: "quality-request", maxHeight: mh }); };
+        qSel.onclick = (e)=>e.stopPropagation(); menu.appendChild(qRow); menu.appendChild(qSel);
       }
       bigBtn.onclick = (e) => { e.stopPropagation(); spotlightId = spotlightId === key ? null : key; layoutTiles(); closeMenus(); };
       tile.onclick = (e) => { if (e.target.closest("button,input,select")) return; const was = menu.classList.contains("open"); closeMenus(); menu.classList.toggle("open", !was); };
@@ -532,11 +612,29 @@
     function closeMenus() { for (const t of tiles.values()) t.menu.classList.remove("open"); }
     document.addEventListener("click", (e) => { if (!e.target.closest(".tile")) closeMenus(); });
     settingsBtn.onclick = (e) => { e.stopPropagation(); settingsPop.classList.toggle("open"); };
+    copyInviteBtn.onclick = () => { void copyInviteLink(); };
+    fitBtn.onclick = () => { videoFillMode = !videoFillMode; applyVideoFitMode(); };
     document.addEventListener("pointerdown", (e) => { if (!settingsPop.classList.contains("open")) return; if (e.target.closest("#settingsPop") || e.target.closest("#settingsBtn")) return; settingsPop.classList.remove("open"); }, true);
     document.addEventListener("keydown", (e) => { if (e.key === "Escape" && settingsPop.classList.contains("open")) settingsPop.classList.remove("open"); }, true);
 
     function layoutTiles() {
       const all = Array.from(tiles.values());
+      // With more than two people in the room, shrink tiles whose camera is off
+      // so live video stands out.
+      const crowded = state ? (state.participants.size + 1) > 2 : false;
+      for (const t of all) {
+        let compact = false;
+        if (crowded && t.kind === "camera") {
+          if (t.peerId === "local") {
+            const vt = state && state.localStream ? state.localStream.getVideoTracks() : [];
+            compact = vt.length === 0 || vt.every(tr => !tr.enabled);
+          } else {
+            const p = state.participants.get(t.peerId);
+            compact = !!(p && p.cameraOff);
+          }
+        }
+        t.tile.classList.toggle("compact", compact);
+      }
       grid.innerHTML = "";
       const spotlight = spotlightId ? tiles.get(spotlightId) : null;
       if (spotlight) {
@@ -851,17 +949,17 @@
           try { await replaceLocalAudioTrack(micSelect.value || ""); tracks = state.localStream.getAudioTracks(); } catch (e) { setStatus("Kunne inte aktivera mikrofon: " + ((e&&e.message)||e), true); return; }
         }
         const enabled = !tracks[0].enabled; for (const t of tracks) t.enabled = enabled;
-        micBtn.textContent = enabled ? "Mikrofon: PÅ" : "Mikrofon: AV"; micBtn.style.backgroundColor = enabled ? "" : "#6b4f1d";
+        setToolLabel(micBtn, enabled ? "Mikrofon: PÅ" : "Mikrofon: AV"); micBtn.style.backgroundColor = enabled ? "" : "#6b4f1d";
         syncLocalTileUi(); publishMediaState();
       };
       camBtn.onclick = async () => {
         if (!state.localStream) return;
         let tracks = state.localStream.getVideoTracks();
         if (tracks.length === 0) {
-          try { await replaceLocalVideoTrack(camSelect.value || ""); tracks = state.localStream.getVideoTracks(); } catch (e) { setStatus("Kunne inte aktivera kamera: " + ((e&&e.message)||e), true); camBtn.textContent = "Kamera: AV"; camBtn.style.backgroundColor = "#6b4f1d"; syncLocalTileUi(); return; }
+          try { await replaceLocalVideoTrack(camSelect.value || ""); tracks = state.localStream.getVideoTracks(); } catch (e) { setStatus("Kunne inte aktivera kamera: " + ((e&&e.message)||e), true); setToolLabel(camBtn, "Kamera: AV"); camBtn.style.backgroundColor = "#6b4f1d"; syncLocalTileUi(); return; }
         }
         const enabled = !tracks[0].enabled; for (const t of tracks) t.enabled = enabled;
-        camBtn.textContent = enabled ? "Kamera: PÅ" : "Kamera: AV"; camBtn.style.backgroundColor = enabled ? "" : "#6b4f1d";
+        setToolLabel(camBtn, enabled ? "Kamera: PÅ" : "Kamera: AV"); camBtn.style.backgroundColor = enabled ? "" : "#6b4f1d";
         syncLocalTileUi(); publishMediaState();
       };
       screenBtn.onclick = async () => {
@@ -875,11 +973,11 @@
           if (!document.fullscreenElement) {
             if (callPanel.requestFullscreen) await callPanel.requestFullscreen();
             else if (app.requestFullscreen) await app.requestFullscreen();
-            fsBtn.textContent = "Avsluta fullskärm";
-          } else { await document.exitFullscreen(); fsBtn.textContent = "Fullskärm"; }
+            setToolLabel(fsBtn, "Avsluta fullskärm");
+          } else { await document.exitFullscreen(); setToolLabel(fsBtn, "Fullskärm"); }
         } catch (e) { setStatus("Kunde inte växla fullskärm.", true); }
       };
-      document.addEventListener("fullscreenchange", () => { fsBtn.textContent = document.fullscreenElement ? "Avsluta fullskärm" : "Fullskärm"; layoutTiles(); });
+      document.addEventListener("fullscreenchange", () => { setToolLabel(fsBtn, document.fullscreenElement ? "Avsluta fullskärm" : "Fullskärm"); layoutTiles(); });
       micSelect.onchange = async () => { if (!state) return; try { await replaceLocalAudioTrack(micSelect.value || ""); setStatus("Mikrofon bytt.", false); } catch (e) { setStatus("Kunde inte byta mikrofon: " + ((e&&e.message)||e), true); } };
       camSelect.onchange = async (e) => { if (e && e.isTrusted) camAutoSwitchCount = 0; if (!state) return; try { await replaceLocalVideoTrack(camSelect.value || ""); setStatus("Kamera bytt.", false); } catch (e) { setStatus("Kunde inte byta kamera: " + ((e&&e.message)||e), true); } };
       speakerSelect.onchange = async () => { selectedSpeakerId = speakerSelect.value || ""; await applySpeakerToAll(); setStatus(selectedSpeakerId ? "Högtalare bytt." : "Högtalare: systemstandard.", false); };
@@ -932,7 +1030,9 @@
       for (const p of state.participants.values()) safeSend(p.dataConn, payload);
       if (state.coordinatorConn && state.coordinatorConn.open) safeSend(state.coordinatorConn, payload);
     }
-    const QUALITY_MAX_HEIGHTS = [0, 360, 480, 720, 1080];
+    // Incoming quality-request ladder, mirrors parseQualityRequest in src/roomLogic.ts.
+    const QUALITY_MAX_HEIGHTS = [0, 360, 480, 720];
+    const INCOMING_QUALITY_OPTIONS = [{ value: "0", label: "Källa" }, { value: "720", label: "720p" }, { value: "480", label: "480p" }, { value: "360", label: "360p" }];
     // Mirrors frontend computeQualityBitrateBps: 0 (Källa) removes the cap.
     function qualityBitrateBps(maxHeight) {
       if (maxHeight === 360) return 600000;
@@ -1005,6 +1105,7 @@
       if (videoTracks.length === 0) { rec.ph.textContent = "Ingen kamerabild"; rec.ph.style.display = "flex"; }
       else if (!videoTracks.some(t => t.enabled && t.readyState === "live")) { renderCameraOffAvatar(rec.ph, state.localDisplayName || "Du"); rec.ph.style.display = "flex"; }
       else { rec.ph.textContent = ""; rec.ph.style.display = "none"; }
+      layoutTiles();
     }
     function refreshParticipantMediaUi(peerId) {
       if (!state) return;
@@ -1015,6 +1116,7 @@
       if (p.cameraOff) { renderCameraOffAvatar(rec.ph, p.displayName || peerId); rec.ph.style.display = "flex"; }
       else if (!hasVideo) { rec.ph.textContent = "Väntar på video..."; rec.ph.style.display = "flex"; }
       else { rec.ph.textContent = ""; rec.ph.style.display = "none"; }
+      layoutTiles();
     }
     function setupCameraMediaConn(conn) {
       if (!state) { closeMc(conn); return; }
@@ -1186,7 +1288,7 @@
       state.screenStream = screenStream;
       const rec = ensureTile("local","screen", state.localDisplayName + " (din skärm)"); attachStream(rec, screenStream, true); spotlightId = rec.key; layoutTiles();
       for (const p of state.participants.values()) { if (!p.dataConn && !p.mediaConn) continue; if (!p.screenConn) placeScreenCall(p.peerId); }
-      broadcastScreenState(true); screenBtn.textContent = "Sluta dela skärm"; screenBtn.style.backgroundColor = "#6b4f1d";
+      broadcastScreenState(true); setToolLabel(screenBtn, "Sluta dela skärm"); screenBtn.style.backgroundColor = "#6b4f1d";
       track.onended = () => { stopScreenShare().catch(()=>{}); };
     }
     async function stopScreenShare() {
@@ -1195,7 +1297,7 @@
       for (const p of state.participants.values()) { if (p.screenConn) { closeMc(p.screenConn); p.screenConn = null; } }
       broadcastScreenState(false);
       const key = tileKey("local","screen"); const rec = tiles.get(key); if (rec) { try{rec.video.pause();}catch{} rec.video.srcObject=null; rec.tile.remove(); tiles.delete(key); if (spotlightId===key) spotlightId=null; layoutTiles(); }
-      screenBtn.textContent = "Dela skärm"; screenBtn.style.backgroundColor = "";
+      setToolLabel(screenBtn, "Dela skärm"); screenBtn.style.backgroundColor = "";
     }
     function leaveCall(reason, isErr) {
       if (!state) return;
@@ -1211,8 +1313,8 @@
       stopMeters(); for (const rec of Array.from(tiles.values())) { try{rec.video.pause();}catch{} rec.video.srcObject=null; rec.tile.remove(); } tiles.clear(); spotlightId = null; grid.innerHTML = "";
       try { s.seenChatIds.clear(); } catch {}
       resetChat();
-      joinBtn.disabled = false; leaveBtn.disabled = true; micBtn.textContent = "Mikrofon: PÅ"; camBtn.textContent = "Kamera: PÅ"; micBtn.style.backgroundColor=""; camBtn.style.backgroundColor=""; screenBtn.textContent="Dela skärm"; screenBtn.style.backgroundColor="";
-      roomText.textContent = ""; updateCount(); setStatus(reason || "Lämnade samtalet.", !!isErr);
+      joinBtn.disabled = false; leaveBtn.disabled = true; setToolLabel(micBtn, "Mikrofon: PÅ"); setToolLabel(camBtn, "Kamera: PÅ"); micBtn.style.backgroundColor=""; camBtn.style.backgroundColor=""; setToolLabel(screenBtn, "Dela skärm"); screenBtn.style.backgroundColor="";
+      roomBadgeText.textContent = "–"; stopCallTimer(); updateCount(); setStatus(reason || "Lämnade samtalet.", !!isErr);
     }
     async function joinCall() {
       if (state) return;
@@ -1222,7 +1324,7 @@
       if (!validRoomId(roomId)) { setStatus("Ogiltigt rum-ID. Klistra in koden eller länken.", true); return; }
       try { history.replaceState(null, "", "#" + roomId); } catch {}
       if (typeof Peer === "undefined") { setStatus("PeerJS kunde inte laddas. Kontrollera nätet/CDN.", true); return; }
-      joinBtn.disabled = true; leaveBtn.disabled = false; setStatus("Startar kamera/mikrofon...", false); roomText.textContent = "Rum: " + roomId;
+      joinBtn.disabled = true; leaveBtn.disabled = false; setStatus("Startar kamera/mikrofon...", false); roomBadgeText.textContent = roomId; startCallTimer();
       state = { roomId, localPeer: null, coordinatorPeer: null, coordinatorConn: null, isCoordinator: false, localStream: null, screenStream: null, participants: new Map(), localDisplayName: displayName, intentionalHangup: false, takeoverTimer: null, rawAudioTrack: null, voiceIsolation: null, seenChatIds: new Set() };
       try {
         const local = await getLocalMedia(); if (!state) return; state.localStream = local.stream; installVoiceIsolation(local.stream); if (local.note) setStatus(local.note, false);

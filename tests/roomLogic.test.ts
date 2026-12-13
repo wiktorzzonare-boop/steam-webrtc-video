@@ -41,7 +41,9 @@ describe("cryptographic room IDs", () => {
     expect(isValidRoomId("a1b2c3d4e5f6")).toBe(true);
     expect(isValidRoomId("short")).toBe(false);
     expect(isValidRoomId("bad space")).toBe(false);
-    expect(isValidRoomId("a".repeat(33))).toBe(false);
+    expect(isValidRoomId("a".repeat(6))).toBe(true);
+    expect(isValidRoomId("a".repeat(64))).toBe(true);
+    expect(isValidRoomId("a".repeat(65))).toBe(false);
     expect(isValidRoomId("../etc/passwd")).toBe(false);
   });
 });

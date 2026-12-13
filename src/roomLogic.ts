@@ -25,19 +25,19 @@ export function createRoomId(randomBytes?: Uint8Array): string {
 }
 
 export function isValidRoomId(roomId: string): boolean {
-  return /^[a-f0-9]{12}$/i.test(roomId) || /^[a-zA-Z0-9_-]{8,32}$/.test(roomId);
+  return typeof roomId === "string" && /^[a-zA-Z0-9_-]{6,64}$/.test(roomId);
 }
 
 export function extractInviteRoomId(text: string): string | null {
   if (typeof text !== "string" || !text) return null;
   // Invite messages: "[SteamWebRTC] Videosamtal (Rum: <id>) | ..." (new and legacy formats).
-  const match = text.match(/\(Rum:\s*([a-zA-Z0-9_-]{8,64})\)/);
+  const match = text.match(/\(Rum:\s*([a-zA-Z0-9_-]{6,64})\)/);
   if (match && isValidRoomId(match[1])) return match[1];
   // Query params: ?room=<id> or ?r=<id> (backwards compatible).
-  const urlMatch = text.match(/[?&](?:r|room)=([a-zA-Z0-9_-]{8,64})(?![a-zA-Z0-9_-])/);
+  const urlMatch = text.match(/[?&](?:r|room)=([a-zA-Z0-9_-]{6,64})(?![a-zA-Z0-9_-])/);
   if (urlMatch && isValidRoomId(urlMatch[1])) return urlMatch[1];
   // Hash formats: /#<id> or #<id> (primary format).
-  const hashMatch = text.match(/#\/?([a-zA-Z0-9_-]{8,64})(?![a-zA-Z0-9_-])/);
+  const hashMatch = text.match(/#\/?([a-zA-Z0-9_-]{6,64})(?![a-zA-Z0-9_-])/);
   if (hashMatch && isValidRoomId(hashMatch[1])) return hashMatch[1];
   return null;
 }

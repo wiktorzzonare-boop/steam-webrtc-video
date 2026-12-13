@@ -6,7 +6,7 @@ const root = join(import.meta.dir, "..");
 const webrtcRoomSrc = readFileSync(join(root, "src", "webrtcRoom.ts"), "utf8");
 const webviewHtml = readFileSync(join(root, "webview", "index.html"), "utf8");
 
-describe("media-state packet validation (plugin)", () => {
+describe("media-state packet validation", () => {
   test("strictly coerces micMuted/cameraOn with === true", () => {
     // Only the literal boolean true is accepted; missing fields, strings
     // ("true"), numbers and objects coerce to false instead of leaking truthy.

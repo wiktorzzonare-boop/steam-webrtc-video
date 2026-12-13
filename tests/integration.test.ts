@@ -13,13 +13,50 @@ describe("web guest assets", () => {
     expect(docsHtml).toBe(webviewHtml);
   });
 
-  test("web guest exposes microphone, camera and speaker selectors", () => {
+  test("web guest exposes all five device and quality selectors", () => {
     expect(webviewHtml).toContain('id="micSelect"');
     expect(webviewHtml).toContain('id="camSelect"');
     expect(webviewHtml).toContain('id="speakerSelect"');
+    expect(webviewHtml).toContain('id="camQualitySel"');
+    expect(webviewHtml).toContain('id="screenQualitySel"');
     expect(webviewHtml).toContain("Mikrofon");
     expect(webviewHtml).toContain("Kamera");
     expect(webviewHtml).toContain("Högtalare");
+    expect(webviewHtml).toContain("Kamerakvalitet");
+    expect(webviewHtml).toContain("Skärmkvalitet");
+  });
+
+  test("web guest ships a restrictive Content-Security-Policy meta header", () => {
+    expect(webviewHtml).toContain('<meta http-equiv="Content-Security-Policy"');
+    expect(docsHtml).toContain('<meta http-equiv="Content-Security-Policy"');
+    // Script execution is limited to same-origin plus the PeerJS CDN; no object/base hijacking.
+    expect(webviewHtml).toMatch(/script-src 'self' 'unsafe-inline' https:\/\/unpkg\.com/);
+    expect(webviewHtml).toContain("object-src 'none'");
+    expect(webviewHtml).toContain("base-uri 'self'");
+  });
+
+  test("web guest offers a copy-invite-link button with Swedish confirmation", () => {
+    expect(webviewHtml).toContain('id="copyInviteBtn"');
+    expect(webviewHtml).toContain("Kopiera bjudningslänk");
+    expect(webviewHtml).toContain('id="copyConfirm"');
+    expect(webviewHtml).toContain("Kopierat!");
+    expect(webviewHtml).toContain("function copyInviteLink()");
+  });
+
+  test("web guest has a gear settings popover for device selection", () => {
+    expect(webviewHtml).toContain('id="settingsBtn"');
+    expect(webviewHtml).toContain('title="Inställningar"');
+    expect(webviewHtml).toContain('id="settingsPop"');
+    // Popover opens on click and closes on outside pointerdown.
+    expect(webviewHtml).toMatch(/settingsBtn\.onclick[\s\S]{0,80}settingsPop\.classList\.toggle\("open"\)/);
+    expect(webviewHtml).toMatch(/pointerdown[\s\S]{0,200}settingsPop\.classList\.remove\("open"\)/);
+  });
+
+  test("web guest shows a 'Kamera av' placeholder and muted-microphone badge", () => {
+    expect(webviewHtml).toContain('"Kamera av"');
+    expect(webviewHtml).toContain('mutedBadge.textContent = "Tystad"');
+    // Badge visibility is driven by the media-state packet, not local guesses.
+    expect(webviewHtml).toMatch(/rec\.mutedBadge\.style\.display = p\.micMuted \? "block" : "none"/);
   });
 
   test("web guest uses viewport filling layout and responsive grid", () => {
@@ -51,7 +88,7 @@ describe("web guest assets", () => {
 
   test("web guest parses hash, ?r= and ?room= room IDs from the URL", () => {
     expect(webviewHtml).toContain("function roomFromLocation()");
-    expect(webviewHtml).toContain("#\\/?([a-zA-Z0-9_-]{8,64})");
+    expect(webviewHtml).toContain("#\\/?([a-zA-Z0-9_-]{6,64})");
     expect(webviewHtml).toContain("[?&](?:r|room)=");
     expect(webviewHtml).toContain('history.replaceState(null, "", "#" + roomId)');
   });
