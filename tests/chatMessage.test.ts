@@ -12,7 +12,7 @@ import {
   parseChatMessage,
   sanitizeChatName,
   sanitizeChatText,
-} from "../frontend/chatMessage";
+} from "../src/chatMessage";
 
 describe("chat text sanitization", () => {
   test("strips control characters, normalizes whitespace and trims", () => {

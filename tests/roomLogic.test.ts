@@ -18,7 +18,7 @@ import {
   normalizeWebClientBaseUrl,
   shouldTakeOverCoordinatorPure,
   type ParticipantLike,
-} from "../frontend/roomLogic";
+} from "../src/roomLogic";
 
 describe("cryptographic room IDs", () => {
   test("createRoomId generates a valid 16-char hex id (64 bits of entropy)", () => {

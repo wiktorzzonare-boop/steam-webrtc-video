@@ -3,7 +3,7 @@ import type {
   CallState,
   JoinRoomOptions,
   ParticipantInfo,
-  PopupWindow,
+  AppWindow,
   RoomParticipant,
   StreamKind,
 } from "./types";
@@ -135,13 +135,13 @@ async function replaceAudioTrackForSenders(state: CallState, newTrack: MediaStre
     if (!pc) continue;
     const sender = pc.getSenders().find((s) => s.track?.kind === "audio");
     if (sender) {
-      try { await sender.replaceTrack(newTrack); } catch (err) { console.warn("[SteamWebRTC] replaceTrack audio failed for", peerId, err); }
+      try { await sender.replaceTrack(newTrack); } catch (err) { console.warn("[webrtc-room] replaceTrack audio failed for", peerId, err); }
     } else {
       try {
         closeMediaConn(p.mediaConn);
         p.mediaConn = null;
         if (state.opts) placeCameraCall(state, state.opts, peerId);
-      } catch (err) { console.warn("[SteamWebRTC] audio renegotiation failed for", peerId, err); }
+      } catch (err) { console.warn("[webrtc-room] audio renegotiation failed for", peerId, err); }
     }
   }
 }
@@ -151,7 +151,7 @@ async function replaceAudioTrackForSenders(state: CallState, newTrack: MediaStre
  * every audio RTCRtpSender is switched with replaceTrack(). When disabled the
  * Web Audio graph (and its AudioContext) is closed immediately.
  */
-export async function setVoiceIsolationEnabled(state: CallState, enabled: boolean, win?: PopupWindow): Promise<boolean> {
+export async function setVoiceIsolationEnabled(state: CallState, enabled: boolean, win?: AppWindow): Promise<boolean> {
   state.voiceIsolationEnabled = !!enabled;
   writeVoiceIsolationPreference(win ?? state.opts?.win, enabled);
 
@@ -260,7 +260,7 @@ function getDisplayNameFallback(): string {
 
 function safeSend(conn: DataConnection | null | undefined, payload: unknown): void {
   if (!conn || !conn.open) return;
-  try { conn.send(payload); } catch (err) { console.warn("[SteamWebRTC] Kunde inte skicka data:", err); }
+  try { conn.send(payload); } catch (err) { console.warn("[webrtc-room] Kunde inte skicka data:", err); }
 }
 
 function participantList(state: CallState): ParticipantInfo[] {
@@ -380,7 +380,7 @@ function scheduleCoordinatorTakeover(state: CallState, opts: JoinRoomOptions): v
       return;
     }
     void becomeCoordinator(state, opts, getCoordinatorId(state.roomId), true).catch((err) => {
-      console.warn("[SteamWebRTC] Coordinator takeover misslyckades:", err);
+      console.warn("[webrtc-room] Coordinator takeover misslyckades:", err);
     });
   }, delay);
 }
@@ -433,8 +433,8 @@ function applyIncomingQualityLimit(state: CallState, peerId: string, maxHeight: 
           else delete enc.maxBitrate;
         }
         params.encodings = encodings;
-        void sender.setParameters(params).catch((err) => { console.warn("[SteamWebRTC] quality setParameters failed:", err); });
-      } catch (err) { console.warn("[SteamWebRTC] quality-request apply failed:", err); }
+        void sender.setParameters(params).catch((err) => { console.warn("[webrtc-room] quality setParameters failed:", err); });
+      } catch (err) { console.warn("[webrtc-room] quality-request apply failed:", err); }
     }
   }
 }
@@ -457,8 +457,8 @@ function capTrackSendersBitrate(state: CallState, track: MediaStreamTrack, bitra
             else delete enc.maxBitrate;
           }
           params.encodings = encodings;
-          void sender.setParameters(params).catch((err) => { console.warn("[SteamWebRTC] bitrate cap failed:", err); });
-        } catch (err) { console.warn("[SteamWebRTC] sender bitrate cap failed:", err); }
+          void sender.setParameters(params).catch((err) => { console.warn("[webrtc-room] bitrate cap failed:", err); });
+        } catch (err) { console.warn("[webrtc-room] sender bitrate cap failed:", err); }
       }
     }
   }
@@ -472,7 +472,7 @@ function capTrackSendersBitrate(state: CallState, track: MediaStreamTrack, bitra
 export async function setOutgoingCameraQuality(state: CallState, preset: QualityPreset): Promise<boolean> {
   const track = state.localStream?.getVideoTracks()[0];
   if (!track) return false;
-  try { await track.applyConstraints(presetToVideoConstraints(preset)); } catch (err) { console.warn("[SteamWebRTC] Kunde inte ändra kamerakvalitet:", err); }
+  try { await track.applyConstraints(presetToVideoConstraints(preset)); } catch (err) { console.warn("[webrtc-room] Kunde inte ändra kamerakvalitet:", err); }
   capTrackSendersBitrate(state, track, computeOutgoingBitrateBps(preset.maxHeight));
   return true;
 }
@@ -485,7 +485,7 @@ export async function setOutgoingScreenQuality(state: CallState, preset: Quality
   state.screenQualityPreset = preset;
   const track = state.screenStream?.getVideoTracks()[0];
   if (!track) return false;
-  try { await track.applyConstraints(presetToVideoConstraints(preset)); } catch (err) { console.warn("[SteamWebRTC] Kunde inte ändra skärmkvalitet:", err); }
+  try { await track.applyConstraints(presetToVideoConstraints(preset)); } catch (err) { console.warn("[webrtc-room] Kunde inte ändra skärmkvalitet:", err); }
   capTrackSendersBitrate(state, track, computeOutgoingBitrateBps(preset.maxHeight));
   return true;
 }
@@ -513,7 +513,7 @@ function setupCameraMediaConn(state: CallState, opts: JoinRoomOptions, conn: Med
     const rp = ensureParticipant(state, remotePeerId);
     if (rp.stream && rp.stream !== remoteStream) stopStream(rp.stream);
     rp.stream = remoteStream;
-    console.log("[SteamWebRTC] Remote camera stream:", remotePeerId, "audio=", remoteStream.getAudioTracks().length, "video=", remoteStream.getVideoTracks().length);
+    console.log("[webrtc-room] Remote camera stream:", remotePeerId, "audio=", remoteStream.getAudioTracks().length, "video=", remoteStream.getVideoTracks().length);
     opts.onEvent({ type: "remote-stream", peerId: remotePeerId, stream: remoteStream, kind: "camera" });
   });
   conn.on("close", () => {
@@ -533,7 +533,7 @@ function setupCameraMediaConn(state: CallState, opts: JoinRoomOptions, conn: Med
     }
   });
   conn.on("error", (err: Error) => {
-    console.warn("[SteamWebRTC] MediaConnection error:", remotePeerId, err);
+    console.warn("[webrtc-room] MediaConnection error:", remotePeerId, err);
   });
 }
 
@@ -570,7 +570,7 @@ function setupScreenMediaConn(state: CallState, opts: JoinRoomOptions, conn: Med
 
   conn.on("close", cleanup);
   conn.on("error", (err: Error) => {
-    console.warn("[SteamWebRTC] Screen MediaConnection error:", remotePeerId, err);
+    console.warn("[webrtc-room] Screen MediaConnection error:", remotePeerId, err);
   });
 }
 
@@ -579,11 +579,11 @@ function placeCameraCall(state: CallState, opts: JoinRoomOptions, remotePeerId: 
   const localStream = state.localStream;
   if (!localPeer) return;
   if (!localStream) {
-    console.warn("[SteamWebRTC] Ingen lokal stream att ringa med (ännu):", remotePeerId);
+    console.warn("[webrtc-room] Ingen lokal stream att ringa med (ännu):", remotePeerId);
     return;
   }
   if (localStream.getTracks().length === 0) {
-    console.warn("[SteamWebRTC] Lokal stream saknar spår, ringer inte peer:", remotePeerId);
+    console.warn("[webrtc-room] Lokal stream saknar spår, ringer inte peer:", remotePeerId);
   }
   const p = ensureParticipant(state, remotePeerId);
   if (p.mediaConn) return;
@@ -595,7 +595,7 @@ function placeCameraCall(state: CallState, opts: JoinRoomOptions, remotePeerId: 
     p.mediaConn = conn;
     setupCameraMediaConn(state, opts, conn);
   } catch (err) {
-    console.warn("[SteamWebRTC] Kunde inte ringa peer:", remotePeerId, err);
+    console.warn("[webrtc-room] Kunde inte ringa peer:", remotePeerId, err);
   }
 }
 
@@ -613,7 +613,7 @@ function placeScreenCall(state: CallState, opts: JoinRoomOptions, remotePeerId: 
     p.screenConn = conn;
     setupScreenMediaConn(state, opts, conn, true);
   } catch (err) {
-    console.warn("[SteamWebRTC] Kunde inte dela skärm till peer:", remotePeerId, err);
+    console.warn("[webrtc-room] Kunde inte dela skärm till peer:", remotePeerId, err);
   }
 }
 
@@ -631,7 +631,7 @@ function maybeConnectToPeer(state: CallState, opts: JoinRoomOptions, remotePeerI
         const dconn = localPeer.connect(remotePeerId, { reliable: true, metadata: { displayName: state.localDisplayName } });
         if (dconn) setupDataConn(state, opts, dconn);
       } catch (err) {
-        console.warn("[SteamWebRTC] Kunde inte öppna data-kanal:", err);
+        console.warn("[webrtc-room] Kunde inte öppna data-kanal:", err);
       }
     }
     if (!existing?.mediaConn) {
@@ -829,7 +829,7 @@ function setupDataConn(state: CallState, opts: JoinRoomOptions, conn: DataConnec
         scheduleCoordinatorTakeover(state, opts);
       }
     });
-    conn.on("error", (err: Error) => { console.warn("[SteamWebRTC] Coordinator DataConnection error:", err); });
+    conn.on("error", (err: Error) => { console.warn("[webrtc-room] Coordinator DataConnection error:", err); });
     return;
   }
 
@@ -870,7 +870,7 @@ function setupDataConn(state: CallState, opts: JoinRoomOptions, conn: DataConnec
       }
     }
   });
-  conn.on("error", (err: Error) => { console.warn("[SteamWebRTC] DataConnection error:", remotePeerId, err); });
+  conn.on("error", (err: Error) => { console.warn("[webrtc-room] DataConnection error:", remotePeerId, err); });
 }
 
 async function connectToCoordinator(state: CallState, opts: JoinRoomOptions, coordinatorId: string, timeoutMs = 5000): Promise<void> {
@@ -901,21 +901,21 @@ async function becomeCoordinator(state: CallState, opts: JoinRoomOptions, coordi
   coordPeer.on("connection", (conn: DataConnection) => { setupDataConn(state, opts, conn); });
   coordPeer.on("error", (err: Error & { type?: string }) => {
     if (err.type === "unavailable-id") { unavailable = true; return; }
-    console.warn("[SteamWebRTC] Coordinator peer error:", err);
+    console.warn("[webrtc-room] Coordinator peer error:", err);
   });
 
   try {
     await waitForOpen(coordPeer, 8000);
-    console.log("[SteamWebRTC] Coordinator för rum:", state.roomId);
+    console.log("[webrtc-room] Coordinator för rum:", state.roomId);
     return true;
   } catch (err) {
     state.isCoordinator = false;
     try { coordPeer.destroy(); } catch { /* ignore */ }
     state.coordinatorPeer = null;
     if (unavailable || (err as { type?: string } | null)?.type === "unavailable-id") {
-      console.log("[SteamWebRTC] Rum finns redan, ansluter som klient:", state.roomId);
+      console.log("[webrtc-room] Rum finns redan, ansluter som klient:", state.roomId);
     } else {
-      console.warn("[SteamWebRTC] Kunde inte bli coordinator, ansluter som klient:", err);
+      console.warn("[webrtc-room] Kunde inte bli coordinator, ansluter som klient:", err);
     }
     if (connectOnUnavailable) {
       await connectToCoordinator(state, opts, coordinatorId);
@@ -925,27 +925,27 @@ async function becomeCoordinator(state: CallState, opts: JoinRoomOptions, coordi
 }
 
 
-async function ensureLocalAudioFallback(win: PopupWindow, videoConstraints: MediaStreamConstraints["video"]): Promise<MediaStream | null> {
+async function ensureLocalAudioFallback(win: AppWindow, videoConstraints: MediaStreamConstraints["video"]): Promise<MediaStream | null> {
   const nav = win.navigator as Navigator & { mediaDevices?: MediaDevices };
   if (!nav.mediaDevices?.getUserMedia) return null;
   const audioConstraints = buildVoiceIsolationAudioConstraints();
   try {
     return await nav.mediaDevices.getUserMedia({ video: videoConstraints, audio: audioConstraints });
   } catch (err) {
-    console.warn("[SteamWebRTC] getUserMedia(video+audio) misslyckades, försöker enbart ljud:", err);
+    console.warn("[webrtc-room] getUserMedia(video+audio) misslyckades, försöker enbart ljud:", err);
     try {
       return await nav.mediaDevices.getUserMedia({ video: false, audio: audioConstraints });
     } catch (err2) {
-      console.warn("[SteamWebRTC] getUserMedia(audio-only) misslyckades:", err2);
+      console.warn("[webrtc-room] getUserMedia(audio-only) misslyckades:", err2);
       return null;
     }
   }
 }
 
-export async function getLocalMedia(win: PopupWindow): Promise<{ stream: MediaStream; note: string }> {
+export async function getLocalMedia(win: AppWindow): Promise<{ stream: MediaStream; note: string }> {
   const nav = win.navigator as Navigator & { mediaDevices?: MediaDevices };
   if (!nav.mediaDevices || !nav.mediaDevices.getUserMedia) {
-    throw new Error("Kamera/mikrofon är inte tillgänglig i denna kontext (getUserMedia saknas). Starta Steam med WebRTC-flaggorna (se scripts/).");
+    throw new Error("Kamera/mikrofon är inte tillgänglig i denna webbläsare (getUserMedia saknas). Använd en modern webbläsare över HTTPS.");
   }
 
   let stream: MediaStream | null = null;
@@ -969,11 +969,11 @@ export async function getLocalMedia(win: PopupWindow): Promise<{ stream: MediaSt
     note = "Ingen kamera/mikrofon hittades. Ansluter utan lokal media (du kan ta emot och dela skärm).";
   }
 
-  console.log("[SteamWebRTC] Tracks:", "audio=", stream.getAudioTracks().map((t) => t.label), "video=", stream.getVideoTracks().map((t) => t.label));
+  console.log("[webrtc-room] Tracks:", "audio=", stream.getAudioTracks().map((t) => t.label), "video=", stream.getVideoTracks().map((t) => t.label));
   return { stream, note };
 }
 
-export async function enumerateMediaDevices(win: PopupWindow): Promise<{ mics: MediaDeviceInfo[]; cams: MediaDeviceInfo[]; speakers: MediaDeviceInfo[] }> {
+export async function enumerateMediaDevices(win: AppWindow): Promise<{ mics: MediaDeviceInfo[]; cams: MediaDeviceInfo[]; speakers: MediaDeviceInfo[] }> {
   const nav = win.navigator as Navigator & { mediaDevices?: MediaDevices };
   if (!nav.mediaDevices?.enumerateDevices) return { mics: [], cams: [], speakers: [] };
   try {
@@ -988,7 +988,7 @@ export async function enumerateMediaDevices(win: PopupWindow): Promise<{ mics: M
   }
 }
 
-export async function replaceVideoTrackByDevice(state: CallState, deviceId: string, win: PopupWindow): Promise<MediaStreamTrack> {
+export async function replaceVideoTrackByDevice(state: CallState, deviceId: string, win: AppWindow): Promise<MediaStreamTrack> {
   const nav = win.navigator as Navigator & { mediaDevices?: MediaDevices };
   if (!nav.mediaDevices?.getUserMedia) throw new Error("Kunde inte byta kamera: getUserMedia saknas.");
   const newStream = await nav.mediaDevices.getUserMedia({ video: { ...LOCAL_VIDEO_CONSTRAINTS, deviceId: { exact: deviceId } }, audio: false });
@@ -1007,20 +1007,20 @@ export async function replaceVideoTrackByDevice(state: CallState, deviceId: stri
     if (!pc) continue;
     const sender = pc.getSenders().find((s) => s.track?.kind === "video");
     if (sender) {
-      try { await sender.replaceTrack(newTrack); } catch (err) { console.warn("[SteamWebRTC] replaceTrack video failed for", peerId, err); }
+      try { await sender.replaceTrack(newTrack); } catch (err) { console.warn("[webrtc-room] replaceTrack video failed for", peerId, err); }
     } else {
       // Audio-only session started earlier: renegotiate by placing a fresh camera call.
       try {
         closeMediaConn(p.mediaConn);
         p.mediaConn = null;
         if (state.opts) placeCameraCall(state, state.opts, peerId);
-      } catch (err) { console.warn("[SteamWebRTC] camera renegotiation failed for", peerId, err); }
+      } catch (err) { console.warn("[webrtc-room] camera renegotiation failed for", peerId, err); }
     }
   }
   return newTrack;
 }
 
-export async function replaceAudioTrackByDevice(state: CallState, deviceId: string, win: PopupWindow): Promise<MediaStreamTrack> {
+export async function replaceAudioTrackByDevice(state: CallState, deviceId: string, win: AppWindow): Promise<MediaStreamTrack> {
   const nav = win.navigator as Navigator & { mediaDevices?: MediaDevices };
   if (!nav.mediaDevices?.getUserMedia) throw new Error("Kunde inte byta mikrofon: getUserMedia saknas.");
   const newStream = await nav.mediaDevices.getUserMedia({
@@ -1061,7 +1061,7 @@ export async function replaceAudioTrackByDevice(state: CallState, deviceId: stri
   return outgoing;
 }
 
-export async function getDisplayMediaStream(win: PopupWindow, state: CallState): Promise<MediaStream> {
+export async function getDisplayMediaStream(win: AppWindow, state: CallState): Promise<MediaStream> {
   const nav = win.navigator as Navigator & {
     mediaDevices?: MediaDevices & {
       getDisplayMedia?: (constraints?: DisplayMediaStreamOptions) => Promise<MediaStream>;
@@ -1089,8 +1089,8 @@ export async function getDisplayMediaStream(win: PopupWindow, state: CallState):
     if (!nav.mediaDevices || typeof nav.mediaDevices.getUserMedia !== "function") {
       throw new Error("getUserMedia saknas för desktop-capture.");
     }
-    // Legacy Chromium/CEF desktop capture. Works in SteamRT3 even when the
-    // PipeWire portal backend (CDesktopCapturePipeWire) fails after startup.
+    // Legacy Chromium desktop capture (chromeMediaSource). Useful in embedded
+    // WebViews where the PipeWire portal backend fails after startup.
     const constraints = {
       video: { mandatory: { chromeMediaSource: "desktop" } },
       audio: false,
@@ -1103,7 +1103,7 @@ export async function getDisplayMediaStream(win: PopupWindow, state: CallState):
       return applySelectedScreenQuality(await grabDesktopCapture());
     } catch (err) {
       const e = err as { name?: string; message?: string } | null;
-      throw new Error(`${e?.name || "NotSupportedError"}: ${e?.message || "getDisplayMedia stöds inte i denna miljö. Starta Steam med WebRTC-flaggorna (se scripts/) och kontrollera att PipeWire/portal är aktivt."}`);
+      throw new Error(`${e?.name || "NotSupportedError"}: ${e?.message || "getDisplayMedia stöds inte i denna webbläsare. Använd en modern webbläsare över HTTPS och kontrollera att PipeWire/portal är aktivt."}`);
     }
   }
 
@@ -1123,30 +1123,30 @@ export async function getDisplayMediaStream(win: PopupWindow, state: CallState):
     const first = errorParts(err);
     // NotAllowedError = the user explicitly cancelled the picker: never retry.
     if (!isDesktopCaptureFallbackError(first.name)) {
-      console.error("[SteamWebRTC] Skärmdelning misslyckades:", err);
+      console.error("[webrtc-room] Skärmdelning misslyckades:", err);
       throw new Error(`${first.name}: ${first.message}`);
     }
 
-    // SteamRT3/Wayland: the portal was dismissed or PipeWire failed after
-    // startup. Try the legacy desktop-capture path immediately.
-    console.warn("[SteamWebRTC] getDisplayMedia misslyckades, försöker CEF desktop-capture:", err);
+    // Wayland: the portal was dismissed or PipeWire failed after startup.
+    // Try the legacy desktop-capture path immediately.
+    console.warn("[webrtc-room] getDisplayMedia misslyckades, försöker CEF desktop-capture:", err);
     try {
       return applySelectedScreenQuality(await grabDesktopCapture());
     } catch (desktopErr) {
-      console.warn("[SteamWebRTC] CEF desktop-capture misslyckades, försöker getDisplayMedia igen:", desktopErr);
+      console.warn("[webrtc-room] CEF desktop-capture misslyckades, försöker getDisplayMedia igen:", desktopErr);
     }
 
     try {
       return applySelectedScreenQuality(await grab({ video: true, audio: false }));
     } catch (err2) {
       const second = errorParts(err2);
-      console.error("[SteamWebRTC] Skärmdelning misslyckades:", err2);
+      console.error("[webrtc-room] Skärmdelning misslyckades:", err2);
       throw new Error(`${second.name}: ${second.message}`);
     }
   }
 }
 
-export async function startScreenShare(state: CallState, win: PopupWindow): Promise<MediaStream | null> {
+export async function startScreenShare(state: CallState, win: AppWindow): Promise<MediaStream | null> {
   if (state.screenStream) return state.screenStream;
   const screenStream = await getDisplayMediaStream(win, state);
   const track = screenStream.getVideoTracks()[0];
@@ -1170,7 +1170,7 @@ export async function startScreenShare(state: CallState, win: PopupWindow): Prom
 
   track.onended = () => {
     void stopScreenShare(state).catch((err) => {
-      console.warn("[SteamWebRTC] Kunde inte stoppa skärmdelning efter onended:", err);
+      console.warn("[webrtc-room] Kunde inte stoppa skärmdelning efter onended:", err);
     });
   };
 
@@ -1208,7 +1208,7 @@ export function hangupCall(state: CallState): void {
       safeSend(p.dataConn, { type: "screen-stop", peerId: myId });
     }
   } catch (err) {
-    console.warn("[SteamWebRTC] Fel vid leave-broadcast:", err);
+    console.warn("[webrtc-room] Fel vid leave-broadcast:", err);
   } finally {
     try {
       for (const peerId of Array.from(state.participants.keys())) {
@@ -1315,7 +1315,7 @@ export async function joinRoom(opts: JoinRoomOptions): Promise<CallState> {
         setupCameraMediaConn(state, opts, incoming);
       }
     } catch (err) {
-      console.warn("[SteamWebRTC] Kunde inte svara på samtal:", err);
+      console.warn("[webrtc-room] Kunde inte svara på samtal:", err);
     }
   });
 
@@ -1324,7 +1324,7 @@ export async function joinRoom(opts: JoinRoomOptions): Promise<CallState> {
   });
 
   localPeer.on("error", (err: Error & { type?: string }) => {
-    console.error("[SteamWebRTC] Peer-fel:", err);
+    console.error("[webrtc-room] Peer-fel:", err);
     opts.onEvent({ type: "status", message: `Peer-fel: ${err.message}`, isError: true });
   });
 

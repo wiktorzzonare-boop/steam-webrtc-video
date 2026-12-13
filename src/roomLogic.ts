@@ -86,8 +86,8 @@ export function isInviteExpired(ageMs: number | null, previousDay: boolean, maxA
 }
 
 /**
- * Errors where Chromium/CEF may have opened the portal picker but failed after
- * the user dismissed it (SteamRT3 + PipeWire). These are safe to retry through
+ * Errors where Chromium may have opened the portal picker but failed after
+ * the user dismissed it (Wayland + PipeWire). These are safe to retry through
  * the legacy desktop-capture getUserMedia path. NotAllowedError is deliberately
  * excluded: it means the user cancelled and must never trigger a second prompt.
  */

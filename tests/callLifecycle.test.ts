@@ -7,7 +7,7 @@ import {
   isStaleCallState,
   type CallLivenessInfo,
   type ResizeMode,
-} from "../frontend/roomLogic";
+} from "../src/roomLogic";
 
 describe("computePopupMove (pop-out header drag)", () => {
   test("tracks the pointer 1:1 from the mousedown anchor", () => {

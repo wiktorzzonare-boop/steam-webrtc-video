@@ -1,5 +1,5 @@
 /**
- * Discord-style outgoing voice isolation for Steam WebRTC Video.
+ * Discord-style outgoing voice isolation for the standalone web client.
  *
  * The raw microphone track is routed through a Web Audio graph:
  *

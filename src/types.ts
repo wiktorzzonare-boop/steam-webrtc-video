@@ -53,44 +53,8 @@ export interface CallState {
   screenQualityPreset: QualityPreset;
 }
 
-export interface WinContext {
-  callState: CallState | null;
-  observer: MutationObserver | null;
-  attached: boolean;
-  chatIdentifier: string;
-  overlayCleanup?: (() => void) | null;
-  /** Live overlay root element, wherever it is currently mounted (chat doc or pop-out doc). */
-  overlayRoot?: HTMLElement | null;
-  /** True while the overlay lives in a standalone pop-out window. */
-  isPoppedOut?: boolean;
-  attachedAt: number;
-  suppressInviteAlertsUntil: number;
-  processedInviteSigs: Set<string>;
-  localDisplayNameCache: string | null;
-  isJoining: boolean;
-}
-
-export type PopupWindow = Window & typeof globalThis & {
-  __steamWebRTC?: WinContext;
-  document: Document;
-};
-
-export interface OverlayHandle {
-  root: HTMLDivElement;
-  statusEl: HTMLDivElement;
-  videoGrid: HTMLDivElement;
-  muteBtn: HTMLButtonElement;
-  cameraBtn: HTMLButtonElement;
-  screenBtn: HTMLButtonElement;
-  fullscreenBtn: HTMLButtonElement;
-  micSelect: HTMLSelectElement;
-  camSelect: HTMLSelectElement;
-  speakerSelect: HTMLSelectElement;
-  camQualitySel: HTMLSelectElement;
-  screenQualitySel: HTMLSelectElement;
-  noticeEl: HTMLDivElement;
-  destroy: () => void;
-}
+/** The window the app runs in (main tab or a pop-out). */
+export type AppWindow = Window & typeof globalThis;
 
 export type RoomEvent =
   | { type: "status"; message: string; isError?: boolean }
@@ -107,7 +71,7 @@ export type RoomEventHandler = (event: RoomEvent) => void;
 
 export interface JoinRoomOptions {
   roomId: string;
-  win: PopupWindow;
+  win: AppWindow;
   displayName: string;
   mode?: "host-or-join" | "join";
   onEvent: RoomEventHandler;

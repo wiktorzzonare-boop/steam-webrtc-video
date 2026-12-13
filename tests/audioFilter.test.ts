@@ -12,7 +12,7 @@ import {
   readVoiceIsolationPreference,
   smoothGateGain,
   writeVoiceIsolationPreference,
-} from "../frontend/audioFilter";
+} from "../src/audioFilter";
 
 function audioParam(): { value: number; setTargetAtTime: (v: number) => void; setValueAtTime: (v: number) => void } {
   return {

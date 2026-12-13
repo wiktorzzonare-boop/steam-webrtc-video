@@ -16,7 +16,7 @@ import {
   qualityLabel,
   resolveWebClientBaseUrl,
   type QualityMaxHeight,
-} from "../frontend/roomLogic";
+} from "../src/roomLogic";
 
 describe("quality-request packet validation", () => {
   test("accepts exactly the allowed maxHeight values", () => {

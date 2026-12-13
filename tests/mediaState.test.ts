@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const root = join(import.meta.dir, "..");
-const webrtcRoomSrc = readFileSync(join(root, "frontend", "webrtcRoom.ts"), "utf8");
+const webrtcRoomSrc = readFileSync(join(root, "src", "webrtcRoom.ts"), "utf8");
 const webviewHtml = readFileSync(join(root, "webview", "index.html"), "utf8");
 
 describe("media-state packet validation (plugin)", () => {
