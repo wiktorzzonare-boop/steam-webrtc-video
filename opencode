@@ -7,6 +7,8 @@ if [ "${OPENCODE_LOCAL:-0}" = "1" ]; then
   exec opencode "$@"
 fi
 if [ -f "$HOME/.config/opencode/client.env" ]; then
+  set -a
   . "$HOME/.config/opencode/client.env"
+  set +a
 fi
 exec opencode --server "${OPENCODE_SERVER_URL:-http://100.65.84.60:49374}" "$@"
