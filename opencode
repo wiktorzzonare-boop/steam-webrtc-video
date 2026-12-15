@@ -2,6 +2,7 @@
 # Genväg: starta OpenCode i det här projektet.
 # Standard: klient mot alltid-på-servern på Raspberry Pi.
 # Lokalt läge: OPENCODE_LOCAL=1 ./opencode
+# Fallback: nås inte servern (2 s-prov) startas lokalt läge automatiskt.
 cd "$(dirname "$0")"
 if [ "${OPENCODE_LOCAL:-0}" = "1" ]; then
   exec opencode "$@"
@@ -11,4 +12,11 @@ if [ -f "$HOME/.config/opencode/client.env" ]; then
   . "$HOME/.config/opencode/client.env"
   set +a
 fi
-exec opencode --server "${OPENCODE_SERVER_URL:-http://100.65.84.60:49374}" "$@"
+SERVER="${OPENCODE_SERVER_URL:-http://100.65.84.60:49374}"
+hp="${SERVER#*://}"; hp="${hp%%/*}"; shost="${hp%%:*}"; sport="${hp##*:}"
+case "$sport" in (*[!0-9]*|'') sport=49374 ;; esac
+if timeout 2 bash -c "exec 3<>/dev/tcp/$shost/$sport" 2>/dev/null; then
+  exec opencode --server "$SERVER" "$@"
+fi
+echo "opencode: $SERVER nås inte — använder lokalt läge (åsidosätt med OPENCODE_SERVER_URL)." >&2
+exec opencode "$@"
