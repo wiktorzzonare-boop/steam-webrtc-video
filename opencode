@@ -1,3 +1,12 @@
 #!/usr/bin/env bash
-# Genväg: starta OpenCode i det här projektet, oavsett varifrån du anropar.
-cd "$(dirname "$0")" && exec opencode "$@"
+# Genväg: starta OpenCode i det här projektet.
+# Standard: klient mot alltid-på-servern på Raspberry Pi.
+# Lokalt läge: OPENCODE_LOCAL=1 ./opencode
+cd "$(dirname "$0")"
+if [ "${OPENCODE_LOCAL:-0}" = "1" ]; then
+  exec opencode "$@"
+fi
+if [ -f "$HOME/.config/opencode/client.env" ]; then
+  . "$HOME/.config/opencode/client.env"
+fi
+exec opencode --server "${OPENCODE_SERVER_URL:-http://100.65.84.60:49374}" "$@"
