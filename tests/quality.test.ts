@@ -7,6 +7,8 @@ import {
   SOURCE_MAX_HEIGHT_IDEAL,
   TRANSIENT_NOTICE_MS,
   buildWebInviteUrl,
+  classifyConnectionQuality,
+  computeIntervalPacketLossPct,
   computeOutgoingBitrateBps,
   computeQualityBitrateBps,
   computeScaleResolutionDownBy,
@@ -227,5 +229,80 @@ describe("quality type surface", () => {
   test("QualityMaxHeight only admits the allowed values", () => {
     const values: QualityMaxHeight[] = [0, 360, 480, 720];
     expect(values).toEqual([...QUALITY_MAX_HEIGHTS]);
+  });
+});
+
+describe("connection quality classification", () => {
+  test("failed, closed and disconnected states are level 0", () => {
+    for (const state of ["failed", "closed", "disconnected"]) {
+      expect(classifyConnectionQuality({ connectionState: state })).toEqual({ level: 0, label: "Ingen anslutning" });
+      expect(classifyConnectionQuality({ rttMs: 5, connectionState: state }).level).toBe(0);
+    }
+  });
+
+  test("no metrics yet shows connecting or unknown instead of pretending good quality", () => {
+    for (const state of ["new", "connecting", "checking", "connected", "completed"]) {
+      expect(classifyConnectionQuality({ connectionState: state })).toEqual({ level: 0, label: "Ansluter..." });
+    }
+    expect(classifyConnectionQuality({})).toEqual({ level: 0, label: "Okänd" });
+  });
+
+  test("RTT thresholds map to 4/3/2/1", () => {
+    expect(classifyConnectionQuality({ rttMs: 80 }).level).toBe(4);
+    expect(classifyConnectionQuality({ rttMs: 81 }).level).toBe(3);
+    expect(classifyConnectionQuality({ rttMs: 150 }).level).toBe(3);
+    expect(classifyConnectionQuality({ rttMs: 151 }).level).toBe(2);
+    expect(classifyConnectionQuality({ rttMs: 300 }).level).toBe(2);
+    expect(classifyConnectionQuality({ rttMs: 301 }).level).toBe(1);
+  });
+
+  test("packet loss thresholds map to 4/3/2/1", () => {
+    expect(classifyConnectionQuality({ packetLossPct: 0.5 }).level).toBe(4);
+    expect(classifyConnectionQuality({ packetLossPct: 0.6 }).level).toBe(3);
+    expect(classifyConnectionQuality({ packetLossPct: 1.5 }).level).toBe(3);
+    expect(classifyConnectionQuality({ packetLossPct: 1.6 }).level).toBe(2);
+    expect(classifyConnectionQuality({ packetLossPct: 5 }).level).toBe(2);
+    expect(classifyConnectionQuality({ packetLossPct: 5.1 }).level).toBe(1);
+  });
+
+  test("jitter thresholds map to 4/3/2/1", () => {
+    expect(classifyConnectionQuality({ jitterMs: 15 }).level).toBe(4);
+    expect(classifyConnectionQuality({ jitterMs: 16 }).level).toBe(3);
+    expect(classifyConnectionQuality({ jitterMs: 30 }).level).toBe(3);
+    expect(classifyConnectionQuality({ jitterMs: 31 }).level).toBe(2);
+    expect(classifyConnectionQuality({ jitterMs: 60 }).level).toBe(2);
+    expect(classifyConnectionQuality({ jitterMs: 61 }).level).toBe(1);
+  });
+
+  test("the worst metric decides the overall level", () => {
+    expect(classifyConnectionQuality({ rttMs: 10, packetLossPct: 2, jitterMs: 5 })).toEqual({ level: 2, label: "Okej" });
+    expect(classifyConnectionQuality({ rttMs: 20, packetLossPct: 0, jitterMs: 40 })).toEqual({ level: 2, label: "Okej" });
+  });
+
+  test("invalid metric values are ignored rather than crashing or lowering quality", () => {
+    expect(classifyConnectionQuality({ rttMs: NaN, packetLossPct: -5, jitterMs: Number.POSITIVE_INFINITY }).level).toBe(4);
+    expect(classifyConnectionQuality({ rttMs: NaN, connectionState: "connected" }).label).toBe("Ansluter...");
+  });
+});
+
+describe("interval packet loss math", () => {
+  test("returns null until two valid samples exist", () => {
+    expect(computeIntervalPacketLossPct(null, { packetsLost: 1, packetsReceived: 10 })).toBeNull();
+    expect(computeIntervalPacketLossPct({ packetsLost: 1, packetsReceived: 10 }, null)).toBeNull();
+    expect(computeIntervalPacketLossPct({ packetsLost: NaN, packetsReceived: 10 }, { packetsLost: 1, packetsReceived: 20 })).toBeNull();
+  });
+
+  test("computes loss percentage from counter deltas", () => {
+    expect(computeIntervalPacketLossPct({ packetsLost: 10, packetsReceived: 100 }, { packetsLost: 15, packetsReceived: 195 })).toBe(5);
+    expect(computeIntervalPacketLossPct({ packetsLost: 0, packetsReceived: 100 }, { packetsLost: 0, packetsReceived: 200 })).toBe(0);
+  });
+
+  test("returns 0 when no packets arrived in the interval", () => {
+    expect(computeIntervalPacketLossPct({ packetsLost: 10, packetsReceived: 100 }, { packetsLost: 10, packetsReceived: 100 })).toBe(0);
+  });
+
+  test("clamps counter resets and extreme loss to 0-100", () => {
+    expect(computeIntervalPacketLossPct({ packetsLost: 100, packetsReceived: 300 }, { packetsLost: 5, packetsReceived: 310 })).toBe(0);
+    expect(computeIntervalPacketLossPct({ packetsLost: 0, packetsReceived: 0 }, { packetsLost: 50, packetsReceived: 0 })).toBe(100);
   });
 });

@@ -58,8 +58,10 @@ GitHub Pages (`docs/index.html`). No Steam client, no Millennium plugin.
   on `NotAllowedError` (user cancelled). Never auto-triggered.
 - Voice isolation default ON, persisted in `localStorage`
   (`steamwebrtc.voiceIsolation`); raw mic track preserved so toggling never re-prompts.
-- Web guest base URL has **no hardcoded default**; stored locally as
-  `steamwebrtc.webInviteBaseUrl` after the user types it.
+- Web guest invite base URL has a deliberate hardcoded fallback:
+  `DEFAULT_WEB_CLIENT_BASE_URL` in `src/roomLogic.ts` (the GitHub Pages deployment).
+  Users can override it; the override is stored locally as
+  `steamwebrtc.webInviteBaseUrl`. Tests pin the default value.
 
 ## Mandatory checks before committing
 

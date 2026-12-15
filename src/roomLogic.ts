@@ -402,3 +402,126 @@ export function createNoticeAutoClear<TId = ReturnType<typeof setTimeout>>(
     cancel,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Mesh initiation (deterministic, glare-free)
+// ---------------------------------------------------------------------------
+
+/**
+ * True when the local peer is the designated initiator for a peer pair.
+ * The lexicographically lower PeerJS id always initiates data + camera calls,
+ * so two peers never call each other simultaneously (glare) and never both
+ * stay silent. Missing/equal ids never initiate.
+ */
+export function shouldInitiatePeerConnection(
+  localPeerId: string | null | undefined,
+  remotePeerId: string | null | undefined
+): boolean {
+  if (!localPeerId || !remotePeerId || localPeerId === remotePeerId) return false;
+  return localPeerId < remotePeerId;
+}
+
+// ---------------------------------------------------------------------------
+// Connection quality (per-participant stats classification)
+// ---------------------------------------------------------------------------
+
+export type ConnectionQualityLevel = 0 | 1 | 2 | 3 | 4;
+
+export interface ConnectionQualityInput {
+  /** Round-trip time in milliseconds (null/undefined when unknown). */
+  rttMs?: number | null;
+  /** Packet loss percentage (0-100) over the last interval. */
+  packetLossPct?: number | null;
+  /** Jitter in milliseconds. */
+  jitterMs?: number | null;
+  /** RTCPeerConnection.connectionState / iceConnectionState. */
+  connectionState?: string | null;
+}
+
+export interface ConnectionQualityResult {
+  level: ConnectionQualityLevel;
+  label: string;
+}
+
+const QUALITY_LABELS: readonly string[] = ["Ingen anslutning", "Dålig", "Okej", "Bra", "Utmärkt"];
+
+/**
+ * Maps measured WebRTC stats to a Discord-style 0-4 quality level. The worst
+ * metric decides the overall level. Thresholds follow common WebRTC guidance:
+ * RTT <150 ms is good, packet loss <1% is good, jitter <30 ms is good.
+ */
+export function classifyConnectionQuality(input: ConnectionQualityInput): ConnectionQualityResult {
+  const state = (input.connectionState || "").toLowerCase();
+  if (state === "failed" || state === "closed" || state === "disconnected") {
+    return { level: 0, label: QUALITY_LABELS[0] };
+  }
+  const rtt = typeof input.rttMs === "number" && Number.isFinite(input.rttMs) && input.rttMs >= 0 ? input.rttMs : null;
+  const loss = typeof input.packetLossPct === "number" && Number.isFinite(input.packetLossPct) ? Math.max(0, input.packetLossPct) : null;
+  const jitter = typeof input.jitterMs === "number" && Number.isFinite(input.jitterMs) && input.jitterMs >= 0 ? input.jitterMs : null;
+  if (rtt == null && loss == null && jitter == null) {
+    if (state === "new" || state === "connecting" || state === "checking" || state === "connected" || state === "completed") {
+      return { level: 0, label: "Ansluter..." };
+    }
+    return { level: 0, label: "Okänd" };
+  }
+  let level: ConnectionQualityLevel = 4;
+  const apply = (candidate: ConnectionQualityLevel): void => { if (candidate < level) level = candidate; };
+  if (rtt != null) {
+    if (rtt > 300) apply(1);
+    else if (rtt > 150) apply(2);
+    else if (rtt > 80) apply(3);
+  }
+  if (loss != null) {
+    if (loss > 5) apply(1);
+    else if (loss > 1.5) apply(2);
+    else if (loss > 0.5) apply(3);
+  }
+  if (jitter != null) {
+    if (jitter > 60) apply(1);
+    else if (jitter > 30) apply(2);
+    else if (jitter > 15) apply(3);
+  }
+  return { level, label: QUALITY_LABELS[level] };
+}
+
+export interface PacketCounters {
+  packetsLost: number;
+  packetsReceived: number;
+}
+
+/**
+ * Packet loss percentage between two cumulative RTP counter samples. Returns
+ * null until two samples exist (or counters are invalid) and 0 when no packets
+ * were seen in the interval.
+ */
+export function computeIntervalPacketLossPct(
+  prev: PacketCounters | null | undefined,
+  cur: PacketCounters | null | undefined
+): number | null {
+  if (!prev || !cur) return null;
+  if (!Number.isFinite(prev.packetsLost) || !Number.isFinite(prev.packetsReceived)) return null;
+  if (!Number.isFinite(cur.packetsLost) || !Number.isFinite(cur.packetsReceived)) return null;
+  const dLost = Math.max(0, cur.packetsLost - prev.packetsLost);
+  const dReceived = Math.max(0, cur.packetsReceived - prev.packetsReceived);
+  const total = dLost + dReceived;
+  if (total <= 0) return 0;
+  return Math.min(100, Math.max(0, (dLost / total) * 100));
+}
+
+/** Up to two uppercase initials for Discord-style avatar placeholders. */
+export function getDisplayInitials(name: string): string {
+  const parts = (name || "").trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return "?";
+  if (parts.length === 1) return Array.from(parts[0]).slice(0, 2).join("").toUpperCase();
+  return (Array.from(parts[0])[0] + Array.from(parts[parts.length - 1])[0]).toUpperCase();
+}
+
+/** Deterministic 0-359 hue derived from a display name (avatar color). */
+export function avatarHueForName(name: string): number {
+  let hash = 0;
+  for (const ch of name || "") {
+    const cp = ch.codePointAt(0);
+    if (cp != null) hash = (hash * 31 + cp) >>> 0;
+  }
+  return hash % 360;
+}

@@ -164,3 +164,93 @@ describe("voice isolation, in-room chat and screen-share fallback", () => {
     expect(webviewHtml).toContain("isRetryable");
   });
 });
+
+describe("call connectivity, icon toolbar, avatars and connection quality", () => {
+  const webviewHtml = readFileSync(join(root, "webview", "index.html"), "utf8");
+  const webrtcRoomSrc = readFileSync(join(root, "src", "webrtcRoom.ts"), "utf8");
+  const typesSrc = readFileSync(join(root, "src", "types.ts"), "utf8");
+
+  test("mesh initiation is deterministic on both sides and announce uses the real peer id", () => {
+    expect(webviewHtml).toContain("function shouldInitiatePeerConnection(localPeerId, remotePeerId)");
+    expect(webviewHtml).toContain("if (shouldInitiatePeerConnection(localId, remotePeerId))");
+    expect(webviewHtml).not.toContain("if (localId < remotePeerId)");
+    expect(webviewHtml).not.toContain("if (localId > fromPeerId)");
+    expect(webviewHtml).toMatch(/type === "announce"[\s\S]{0,700}maybeConnectToPeer\(peerId\)/);
+    expect(webrtcRoomSrc).toContain("shouldInitiatePeerConnection(localId, remotePeerId)");
+    expect(webrtcRoomSrc).toMatch(/type === "announce"[\s\S]{0,900}maybeConnectToPeer\(state, opts, peerId\)/);
+  });
+
+  test("guest learns the coordinator's real local peer id for media and data routing", () => {
+    expect(webviewHtml).toContain("function resolveCoordinatorSender(coordinatorId, data)");
+    expect(webviewHtml).toContain("state.coordinatorLocalId = announced");
+    expect(webviewHtml).toContain("coordinatorLocalId: null");
+    expect(webrtcRoomSrc).toContain("function resolveCoordinatorSender(state: CallState, coordinatorId: string, data: unknown)");
+    expect(webrtcRoomSrc).toContain("state.coordinatorLocalId = announced");
+    expect(typesSrc).toContain("coordinatorLocalId: string | null;");
+  });
+
+  test("coordinator links are kept separate from direct mesh data channels", () => {
+    expect(webviewHtml).toContain("function participantDataConn(peerId)");
+    expect(webviewHtml).toContain("p.coordConn");
+    expect(webviewHtml).toContain("function setupDataConn(conn, fromCoordinatorPeer)");
+    expect(webviewHtml).toContain("setupDataConn(conn, true)");
+    expect(webrtcRoomSrc).toContain("function participantDataConn(state: CallState, peerId: string)");
+    expect(typesSrc).toContain("coordConn: DataConnection | null;");
+    expect(webrtcRoomSrc).toContain("function setupDataConn(state: CallState, opts: JoinRoomOptions, conn: DataConnection, fromCoordinatorPeer = false)");
+    expect(webrtcRoomSrc).toContain("setupDataConn(state, opts, conn, true)");
+    // One preferred route per recipient, preferring a direct channel.
+    expect(webviewHtml).toMatch(/function participantDataConn[\s\S]{0,500}if \(p && p\.dataConn && p\.dataConn\.open\) return p\.dataConn;[\s\S]{0,220}p\.coordConn/);
+    expect(webrtcRoomSrc).toMatch(/function participantDataConn[\s\S]{0,400}if \(p\?\.dataConn\?\.open\) return p\.dataConn;[\s\S]{0,200}p\?\.coordConn/);
+  });
+
+  test("toolbar buttons are icon-only with title/aria state and Swedish labels", () => {
+    expect(webviewHtml).toContain("button.tool .lbl{position:absolute;width:1px");
+    expect(webviewHtml).toContain("function setToolOff(btn, off)");
+    expect(webviewHtml).toContain("function setToolActive(btn, active)");
+    expect(webviewHtml).toContain('btn.setAttribute("aria-pressed", off ? "false" : "true")');
+    expect(webviewHtml).toContain("function setMicButtonState(on)");
+    expect(webviewHtml).toContain("function setCamButtonState(on)");
+    expect(webviewHtml).toContain("function setScreenButtonState(sharing)");
+    expect(webviewHtml).toContain('id="micBtn" class="tool"');
+    expect(webviewHtml).toContain('id="camBtn" class="tool"');
+    expect(webviewHtml).toContain('id="screenBtn" class="tool"');
+    expect(webviewHtml).toContain('id="voiceBtn" class="tool"');
+    expect(webviewHtml).toContain('id="fsBtn" class="tool"');
+    expect(webviewHtml).toContain('id="chatBtn" class="tool"');
+    expect(webviewHtml).toContain('data-off="1"');
+    expect(webviewHtml).toContain('data-active="1"');
+    expect(webviewHtml).toContain('<span class="lbl">Mikrofon: PÅ</span>');
+    expect(webviewHtml).toContain('title="Dela hela skärmen eller ett fönster"');
+    expect(webviewHtml).not.toContain("style.backgroundColor");
+  });
+
+  test("camera-off placeholder is a colored initials avatar for local and remote peers", () => {
+    expect(webviewHtml).toContain(".avatarOff .avCircle");
+    expect(webviewHtml).toContain(".avatarOff .avName");
+    expect(webviewHtml).toContain(".avatarOff .avSub");
+    expect(webviewHtml).toContain("function initialsForName(name)");
+    expect(webviewHtml).toContain("function hueForName(name)");
+    expect(webviewHtml).toContain('wrap.className = "avatarOff"');
+    expect(webviewHtml).toContain('circle.className = "avCircle"');
+    expect(webviewHtml).toContain("circle.textContent = initialsForName(displayName)");
+    expect(webviewHtml).toContain("const hue = hueForName(displayName)");
+    expect(webviewHtml).toContain('label.textContent = "Kamera av"');
+    expect(webviewHtml).toContain('renderCameraOffAvatar(rec.ph, state.localDisplayName || "Du")');
+    expect(webviewHtml).toContain("renderCameraOffAvatar(rec.ph, name)");
+  });
+
+  test("per-peer connection quality polls getStats and updates tile badge and details", () => {
+    expect(webviewHtml).toContain("const QUALITY_POLL_MS = 2000;");
+    expect(webviewHtml).toContain("async function pollPeerQuality(peerId)");
+    expect(webviewHtml).toContain("pc.getStats()");
+    expect(webviewHtml).toContain("function startQualityPolling()");
+    expect(webviewHtml).toContain("function stopQualityPolling()");
+    expect(webviewHtml).toContain("watchPeerConnection(conn.peerConnection, remotePeerId)");
+    expect(webviewHtml).toContain("qBadge.className = \"qbadge\"");
+    expect(webviewHtml).toContain("qDetails.className = \"qDetails\"");
+    expect(webviewHtml).toContain('data-q');
+    expect(webviewHtml).toContain("computeIntervalPacketLossPct(prev.counters, totals)");
+    expect(webviewHtml).toContain('"Anslutningskvalitet: "');
+    expect(webviewHtml).toContain("function classifyConnectionQuality(input)");
+  });
+});

@@ -5,17 +5,20 @@ import {
   OVERLAY_MIN_HEIGHT,
   OVERLAY_MIN_WIDTH,
   PEER_ID_PREFIX,
+  avatarHueForName,
   buildInviteMessage,
   clampOverlayGeometry,
   computeGridLayout,
   computeParticipantList,
   createRoomId,
   extractInviteRoomId,
+  getDisplayInitials,
   getKnownPeerIdsPure,
   isDesktopCaptureFallbackError,
   isInviteExpired,
   isValidRoomId,
   normalizeWebClientBaseUrl,
+  shouldInitiatePeerConnection,
   shouldTakeOverCoordinatorPure,
   type ParticipantLike,
 } from "../src/roomLogic";
@@ -276,5 +279,47 @@ describe("clampOverlayGeometry", () => {
     expect(g.height).toBeGreaterThanOrEqual(OVERLAY_MIN_HEIGHT);
     expect(Number.isFinite(g.left)).toBe(true);
     expect(Number.isFinite(g.top)).toBe(true);
+  });
+});
+
+describe("deterministic mesh handshake", () => {
+  test("only the lexicographically lower peer id initiates", () => {
+    expect(shouldInitiatePeerConnection("aaa", "bbb")).toBe(true);
+    expect(shouldInitiatePeerConnection("bbb", "aaa")).toBe(false);
+    expect(shouldInitiatePeerConnection("abc", "abc")).toBe(false);
+  });
+
+  test("rejects missing ids and never self-connects", () => {
+    expect(shouldInitiatePeerConnection("", "bbb")).toBe(false);
+    expect(shouldInitiatePeerConnection("aaa", "")).toBe(false);
+    expect(shouldInitiatePeerConnection(null, "bbb")).toBe(false);
+    expect(shouldInitiatePeerConnection("aaa", undefined)).toBe(false);
+    expect(shouldInitiatePeerConnection(null, null)).toBe(false);
+  });
+});
+
+describe("avatar initials and deterministic color", () => {
+  test("takes first and last name initials uppercase", () => {
+    expect(getDisplayInitials("Anna Svensson")).toBe("AS");
+    expect(getDisplayInitials("Åsa Öberg")).toBe("ÅÖ");
+    expect(getDisplayInitials("anna")).toBe("AN");
+    expect(getDisplayInitials("  Ada   Lovelace  ")).toBe("AL");
+  });
+
+  test("handles empty names and unicode safely", () => {
+    expect(getDisplayInitials("")).toBe("?");
+    expect(getDisplayInitials("   ")).toBe("?");
+    expect(getDisplayInitials("😀 Test")).toBe("😀T");
+  });
+
+  test("avatarHueForName is stable and in the 0-359 range", () => {
+    for (const name of ["Anna", "Bertil", "", "Åsa Öberg", "😀 Test"]) {
+      const hue = avatarHueForName(name);
+      expect(Number.isInteger(hue)).toBe(true);
+      expect(hue).toBeGreaterThanOrEqual(0);
+      expect(hue).toBeLessThan(360);
+      expect(avatarHueForName(name)).toBe(hue);
+    }
+    expect(avatarHueForName("Anna")).not.toBe(avatarHueForName("Bertil"));
   });
 });

@@ -16,6 +16,7 @@ import {
   getKnownPeerIdsPure,
   isDesktopCaptureFallbackError,
   isValidRoomId as isValidRoomIdPure,
+  shouldInitiatePeerConnection,
   shouldTakeOverCoordinatorPure,
   parseQualityRequest,
   computeScaleResolutionDownBy,
@@ -188,12 +189,30 @@ export async function setVoiceIsolationEnabled(state: CallState, enabled: boolea
   return !!state.voiceIsolation;
 }
 
+/**
+ * Resolves the preferred DataConnection for a single participant: a direct
+ * mesh channel when open, otherwise the coordinator link (host-side coordConn
+ * or the guest's shared coordinatorConn to the host).
+ */
+function participantDataConn(state: CallState, peerId: string): DataConnection | null {
+  const p = state.participants.get(peerId);
+  if (p?.dataConn?.open) return p.dataConn;
+  if (p?.coordConn?.open) return p.coordConn;
+  if (peerId === state.coordinatorLocalId && state.coordinatorConn?.open) return state.coordinatorConn;
+  return p?.dataConn || p?.coordConn || null;
+}
+
+function sendToParticipant(state: CallState, peerId: string, payload: unknown): void {
+  safeSend(participantDataConn(state, peerId), payload);
+}
+
 function sendToAllDataChannels(state: CallState, payload: unknown): void {
   const sent = new Set<DataConnection>();
-  for (const p of state.participants.values()) {
-    if (p.dataConn && !sent.has(p.dataConn)) { sent.add(p.dataConn); safeSend(p.dataConn, payload); }
+  for (const peerId of state.participants.keys()) {
+    const conn = participantDataConn(state, peerId);
+    if (conn?.open && !sent.has(conn)) { sent.add(conn); safeSend(conn, payload); }
   }
-  if (state.coordinatorConn && !sent.has(state.coordinatorConn)) {
+  if (state.coordinatorConn?.open && !sent.has(state.coordinatorConn)) {
     sent.add(state.coordinatorConn);
     safeSend(state.coordinatorConn, payload);
   }
@@ -291,6 +310,7 @@ function ensureParticipant(state: CallState, peerId: string, displayName?: strin
       screenConn: null,
       incomingScreenConn: null,
       dataConn: null,
+      coordConn: null,
       audioMuted: false,
       videoMuted: false,
       isGuest,
@@ -310,6 +330,7 @@ function removeParticipant(state: CallState, peerId: string): RoomParticipant | 
   closeMediaConn(p.screenConn);
   closeMediaConn(p.incomingScreenConn);
   closeDataConn(p.dataConn);
+  closeDataConn(p.coordConn);
   stopStream(p.stream);
   stopStream(p.screenStream);
   state.participants.delete(peerId);
@@ -323,8 +344,8 @@ function notifyParticipantsChanged(state: CallState): void {
 function broadcastRoster(state: CallState): void {
   if (!state.isCoordinator) return;
   const roster = participantList(state);
-  for (const p of state.participants.values()) {
-    safeSend(p.dataConn, { type: "roster", participants: roster });
+  for (const peerId of state.participants.keys()) {
+    sendToParticipant(state, peerId, { type: "roster", participants: roster });
   }
 }
 
@@ -336,27 +357,26 @@ function getCoordinatorId(roomId: string): string {
   return `${PEER_ID_PREFIX}${roomId}`;
 }
 
-function getKnownPeerIds(state: CallState): string[] {
+/** All known remote peer ids (the participants map keys). */
+function collectParticipantIds(state: CallState): string[] {
   const participantIds: string[] = [];
-  for (const [peerId, p] of state.participants.entries()) {
+  for (const peerId of state.participants.keys()) {
     if (peerId) participantIds.push(peerId);
-    if (p.dataConn?.open || p.mediaConn || p.incomingScreenConn) participantIds.push(peerId);
   }
-  return getKnownPeerIdsPure(state.localPeer?.id || null, participantIds, state.roomId);
+  return participantIds;
+}
+
+function getKnownPeerIds(state: CallState): string[] {
+  return getKnownPeerIdsPure(state.localPeer?.id || null, collectParticipantIds(state), state.roomId);
 }
 
 function shouldTakeOverCoordinator(state: CallState): boolean {
-  const participantIds: string[] = [];
-  for (const [peerId, p] of state.participants.entries()) {
-    if (peerId) participantIds.push(peerId);
-    if (p.dataConn?.open || p.mediaConn || p.incomingScreenConn) participantIds.push(peerId);
-  }
   return shouldTakeOverCoordinatorPure({
     isCoordinator: state.isCoordinator,
     hasCoordinatorPeer: !!state.coordinatorPeer,
     intentionalHangup: state.intentionalHangup,
     localPeerId: state.localPeer?.id || null,
-    participantIds,
+    participantIds: collectParticipantIds(state),
     roomId: state.roomId,
   });
 }
@@ -496,9 +516,9 @@ export async function setOutgoingScreenQuality(state: CallState, preset: Quality
  * no open DataConnection to that peer.
  */
 export function sendQualityRequestToPeer(state: CallState, peerId: string, maxHeight: QualityMaxHeight): boolean {
-  const p = state.participants.get(peerId);
-  if (!p || !p.dataConn || !p.dataConn.open) return false;
-  safeSend(p.dataConn, { type: "quality-request", maxHeight });
+  const conn = participantDataConn(state, peerId);
+  if (!conn || !conn.open) return false;
+  safeSend(conn, { type: "quality-request", maxHeight });
   return true;
 }
 
@@ -521,7 +541,7 @@ function setupCameraMediaConn(state: CallState, opts: JoinRoomOptions, conn: Med
     if (rp && rp.mediaConn === conn) {
       rp.mediaConn = null;
       if (rp.stream) { stopStream(rp.stream); rp.stream = null; }
-      const fullyGone = !rp.dataConn && !rp.screenConn && !rp.incomingScreenConn && !rp.stream && !rp.screenStream;
+      const fullyGone = !rp.dataConn && !rp.coordConn && !rp.screenConn && !rp.incomingScreenConn && !rp.stream && !rp.screenStream;
       if (fullyGone) {
         state.participants.delete(remotePeerId);
         opts.onEvent({ type: "remote-left", peerId: remotePeerId });
@@ -623,10 +643,14 @@ function maybeConnectToPeer(state: CallState, opts: JoinRoomOptions, remotePeerI
   if (!localId || !localPeer || !remotePeerId || localId === remotePeerId) return;
   if (isCoordinatorPeerId(state, remotePeerId)) return;
   const existing = state.participants.get(remotePeerId);
+  // Host and guest already share the reliable coordinator link; do not open a
+  // second direct data channel from the guest side while that link is open.
+  const hasCoordLink = !!existing?.coordConn?.open
+    || !!(state.coordinatorConn?.open && remotePeerId === state.coordinatorLocalId);
 
   // Deterministic tie-breaking: lower id initiates camera/data.
-  if (localId < remotePeerId) {
-    if (!existing?.dataConn || !existing.dataConn.open) {
+  if (shouldInitiatePeerConnection(localId, remotePeerId)) {
+    if (!hasCoordLink && (!existing?.dataConn || !existing.dataConn.open)) {
       try {
         const dconn = localPeer.connect(remotePeerId, { reliable: true, metadata: { displayName: state.localDisplayName } });
         if (dconn) setupDataConn(state, opts, dconn);
@@ -646,9 +670,7 @@ function maybeConnectToPeer(state: CallState, opts: JoinRoomOptions, remotePeerI
 }
 
 function broadcastScreenState(state: CallState, active: boolean): void {
-  for (const p of state.participants.values()) {
-    safeSend(p.dataConn, { type: active ? "screen-start" : "screen-stop", peerId: state.localPeer?.id, displayName: state.localDisplayName });
-  }
+  sendToAllDataChannels(state, { type: active ? "screen-start" : "screen-stop", peerId: state.localPeer?.id, displayName: state.localDisplayName });
 }
 
 /**
@@ -687,7 +709,21 @@ function safePeerId(v: unknown): string | null {
   return s;
 }
 
-function handleDataMessage(state: CallState, opts: JoinRoomOptions, fromPeerId: string, data: unknown): void {
+/**
+ * The coordinator connection is addressed by the room peer id, but all packets
+ * on it (announce, media-state, chat, quality-request, leave) originate from
+ * the coordinator's real local peer. Resolve and remember that id from the
+ * announce packet so media-state/chat stay attributed to the right participant.
+ */
+function resolveCoordinatorSender(state: CallState, coordinatorId: string, data: unknown): string {
+  if (isObject(data) && data.type === "announce") {
+    const announced = safePeerId(data.peerId);
+    if (announced) state.coordinatorLocalId = announced;
+  }
+  return state.coordinatorLocalId || coordinatorId;
+}
+
+function handleDataMessage(state: CallState, opts: JoinRoomOptions, fromPeerId: string, data: unknown, viaCoordinator = false): void {
   if (state.intentionalHangup) return;
   if (!isObject(data)) return;
   const msg = data;
@@ -695,30 +731,21 @@ function handleDataMessage(state: CallState, opts: JoinRoomOptions, fromPeerId: 
   if (!type) return;
 
   if (type === "announce") {
-    const name = safeName(msg.displayName, fromPeerId);
+    const peerId = safePeerId(msg.peerId) || fromPeerId;
+    const name = safeName(msg.displayName, peerId);
     const isGuest = msg.isGuest === true;
-    const p = ensureParticipant(state, fromPeerId, name, isGuest);
+    const p = ensureParticipant(state, peerId, name, isGuest);
     p.displayName = name;
     p.isGuest = isGuest;
     notifyParticipantsChanged(state);
     if (state.isCoordinator) {
       broadcastRoster(state);
     }
-    maybeConnectToPeer(state, opts, fromPeerId);
-
-    const localId = state.localPeer?.id;
-    if (localId && localId > fromPeerId) {
-      if (!p.dataConn || !p.dataConn.open) {
-        try {
-          const dconn = state.localPeer!.connect(fromPeerId, { reliable: true, metadata: { displayName: state.localDisplayName } });
-          if (dconn) setupDataConn(state, opts, dconn);
-        } catch { /* ignore */ }
-      }
-      if (!p.mediaConn) placeCameraCall(state, opts, fromPeerId);
-      if (state.screenStream && !p.screenConn) placeScreenCall(state, opts, fromPeerId);
-    }
+    // Deterministic mesh initiation: only the lower peer id opens the data
+    // channel and camera call; both sides learn about each other here.
+    maybeConnectToPeer(state, opts, peerId);
     if (state.screenStream) {
-      safeSend(p.dataConn, { type: "screen-start", peerId: state.localPeer?.id, displayName: state.localDisplayName });
+      sendToParticipant(state, peerId, { type: "screen-start", peerId: state.localPeer?.id, displayName: state.localDisplayName });
     }
     return;
   }
@@ -739,7 +766,7 @@ function handleDataMessage(state: CallState, opts: JoinRoomOptions, fromPeerId: 
   if (type === CHAT_MESSAGE_TYPE) {
     // Only the canonical coordinator may relay a chat packet on behalf of the
     // original sender; every other sender id stays pinned to its connection.
-    const chat = parseChatMessage(msg, fromPeerId, Date.now(), isCoordinatorPeerId(state, fromPeerId));
+    const chat = parseChatMessage(msg, fromPeerId, Date.now(), viaCoordinator || isCoordinatorPeerId(state, fromPeerId));
     if (!chat) return;
     if (!state.seenChatIds.has(chat.id)) {
       state.seenChatIds.add(chat.id);
@@ -749,9 +776,9 @@ function handleDataMessage(state: CallState, opts: JoinRoomOptions, fromPeerId: 
     // working even before every guest has a direct mesh connection. Never relay
     // an already-relayed packet (prevents relay loops).
     if (state.isCoordinator && msg.relayed !== true) {
-      for (const [peerId, p] of state.participants.entries()) {
+      for (const peerId of state.participants.keys()) {
         if (peerId === fromPeerId) continue;
-        safeSend(p.dataConn, { ...chat, relayed: true });
+        sendToParticipant(state, peerId, { ...chat, relayed: true });
       }
     }
     return;
@@ -810,10 +837,11 @@ function handleDataMessage(state: CallState, opts: JoinRoomOptions, fromPeerId: 
   }
 }
 
-function setupDataConn(state: CallState, opts: JoinRoomOptions, conn: DataConnection): void {
+function setupDataConn(state: CallState, opts: JoinRoomOptions, conn: DataConnection, fromCoordinatorPeer = false): void {
   const remotePeerId = conn.peer;
 
   if (isCoordinatorPeerId(state, remotePeerId)) {
+    if (state.coordinatorConn && state.coordinatorConn !== conn) closeDataConn(state.coordinatorConn);
     state.coordinatorConn = conn;
     conn.on("open", () => {
       if (state.intentionalHangup) return;
@@ -821,9 +849,15 @@ function setupDataConn(state: CallState, opts: JoinRoomOptions, conn: DataConnec
       safeSend(conn, localMediaStatePacket(state));
       if (state.screenStream) safeSend(conn, { type: "screen-start", peerId: state.localPeer?.id, displayName: state.localDisplayName });
     });
-    conn.on("data", (data: unknown) => handleDataMessage(state, opts, remotePeerId, data));
+    conn.on("data", (data: unknown) => {
+      const senderId = resolveCoordinatorSender(state, remotePeerId, data);
+      handleDataMessage(state, opts, senderId, data, true);
+    });
     conn.on("close", () => {
-      if (state.coordinatorConn === conn) state.coordinatorConn = null;
+      if (state.coordinatorConn === conn) {
+        state.coordinatorConn = null;
+        state.coordinatorLocalId = null;
+      }
       // Coordinator left/freed the room ID: remaining peers elect a new coordinator.
       if (!state.intentionalHangup && !state.isCoordinator) {
         scheduleCoordinatorTakeover(state, opts);
@@ -842,8 +876,16 @@ function setupDataConn(state: CallState, opts: JoinRoomOptions, conn: DataConnec
   }
 
   const p = ensureParticipant(state, remotePeerId);
-  if (p.dataConn && p.dataConn !== conn) closeDataConn(p.dataConn);
-  p.dataConn = conn;
+  // Connections accepted on the room coordinator peer are guest coordinator
+  // links; keep them separate from direct mesh dataConn channels so opening a
+  // direct channel never closes the room's control link.
+  if (fromCoordinatorPeer) {
+    if (p.coordConn && p.coordConn !== conn) closeDataConn(p.coordConn);
+    p.coordConn = conn;
+  } else {
+    if (p.dataConn && p.dataConn !== conn) closeDataConn(p.dataConn);
+    p.dataConn = conn;
+  }
 
   conn.on("open", () => {
     if (state.intentionalHangup) return;
@@ -854,13 +896,16 @@ function setupDataConn(state: CallState, opts: JoinRoomOptions, conn: DataConnec
     }
     if (state.isCoordinator) broadcastRoster(state);
   });
-  conn.on("data", (data: unknown) => handleDataMessage(state, opts, remotePeerId, data));
+  conn.on("data", (data: unknown) => handleDataMessage(state, opts, remotePeerId, data, false));
   conn.on("close", () => {
     const rp = state.participants.get(remotePeerId);
-    if (rp && rp.dataConn === conn) rp.dataConn = null;
+    if (rp) {
+      if (fromCoordinatorPeer && rp.coordConn === conn) rp.coordConn = null;
+      if (!fromCoordinatorPeer && rp.dataConn === conn) rp.dataConn = null;
+    }
     if (state.isCoordinator) {
       const rp2 = state.participants.get(remotePeerId);
-      if (rp2 && !rp2.mediaConn && !rp2.incomingScreenConn && !rp2.screenConn && !rp2.stream && !rp2.screenStream) {
+      if (rp2 && !rp2.dataConn && !rp2.coordConn && !rp2.mediaConn && !rp2.incomingScreenConn && !rp2.screenConn && !rp2.stream && !rp2.screenStream) {
         removeParticipant(state, remotePeerId);
         broadcastRoster(state);
         opts.onEvent({ type: "remote-left", peerId: remotePeerId });
@@ -898,7 +943,7 @@ async function becomeCoordinator(state: CallState, opts: JoinRoomOptions, coordi
   state.isCoordinator = true;
   let unavailable = false;
 
-  coordPeer.on("connection", (conn: DataConnection) => { setupDataConn(state, opts, conn); });
+  coordPeer.on("connection", (conn: DataConnection) => { setupDataConn(state, opts, conn, true); });
   coordPeer.on("error", (err: Error & { type?: string }) => {
     if (err.type === "unavailable-id") { unavailable = true; return; }
     console.warn("[webrtc-room] Coordinator peer error:", err);
@@ -1163,7 +1208,8 @@ export async function startScreenShare(state: CallState, win: AppWindow): Promis
 
   const opts: JoinRoomOptions = { roomId: state.roomId, win, displayName: state.localDisplayName, onEvent: state.emit };
   for (const [, p] of state.participants.entries()) {
-    if (!p.dataConn && !p.mediaConn) continue;
+    const connected = !!(p.dataConn || p.coordConn || p.mediaConn || (p.peerId === state.coordinatorLocalId && state.coordinatorConn));
+    if (!connected) continue;
     if (!p.screenConn) placeScreenCall(state, opts, p.peerId);
   }
   broadcastScreenState(state, true);
@@ -1202,10 +1248,16 @@ export function hangupCall(state: CallState): void {
   }
   try {
     const myId = state.localPeer?.id;
+    const conns = new Set<DataConnection>();
     for (const p of state.participants.values()) {
-      safeSend(p.dataConn, { type: "peer-left", peerId: myId });
-      safeSend(p.dataConn, { type: "leave", peerId: myId });
-      safeSend(p.dataConn, { type: "screen-stop", peerId: myId });
+      if (p.dataConn?.open) conns.add(p.dataConn);
+      if (p.coordConn?.open) conns.add(p.coordConn);
+    }
+    if (state.coordinatorConn?.open) conns.add(state.coordinatorConn);
+    for (const conn of conns) {
+      safeSend(conn, { type: "peer-left", peerId: myId });
+      safeSend(conn, { type: "leave", peerId: myId });
+      safeSend(conn, { type: "screen-stop", peerId: myId });
     }
   } catch (err) {
     console.warn("[webrtc-room] Fel vid leave-broadcast:", err);
@@ -1226,6 +1278,7 @@ export function hangupCall(state: CallState): void {
 
     try { closeDataConn(state.coordinatorConn); } catch { /* ignore */ }
     state.coordinatorConn = null;
+    state.coordinatorLocalId = null;
 
     if (state.coordinatorPeer) { try { state.coordinatorPeer.destroy(); } catch { /* ignore */ } state.coordinatorPeer = null; }
     if (state.localPeer) { try { state.localPeer.destroy(); } catch { /* ignore */ } state.localPeer = null; }
@@ -1251,6 +1304,7 @@ export async function joinRoom(opts: JoinRoomOptions): Promise<CallState> {
     localPeer: null,
     coordinatorPeer: null,
     coordinatorConn: null,
+    coordinatorLocalId: null,
     isCoordinator: false,
     localStream: null,
     screenStream: null,

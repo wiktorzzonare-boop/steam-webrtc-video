@@ -22,6 +22,8 @@ export interface RoomParticipant {
   screenConn: MediaConnection | null;
   incomingScreenConn: MediaConnection | null;
   dataConn: DataConnection | null;
+  /** Coordinator-link DataConnection for this participant (host side). */
+  coordConn: DataConnection | null;
   audioMuted: boolean;
   videoMuted: boolean;
   isGuest: boolean;
@@ -32,6 +34,8 @@ export interface CallState {
   localPeer: Peer | null;
   coordinatorPeer: Peer | null;
   coordinatorConn: DataConnection | null;
+  /** Real PeerJS id of the coordinator's local peer (resolved from its announce). */
+  coordinatorLocalId: string | null;
   isCoordinator: boolean;
   localStream: MediaStream | null;
   screenStream: MediaStream | null;

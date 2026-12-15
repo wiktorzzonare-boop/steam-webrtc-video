@@ -36,8 +36,10 @@
     .tile.camera video.cover{object-fit:cover}
     .tile.camera video.contain{object-fit:contain;background:#0a0f14}
     .tile .ph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:12px;padding:10px;text-align:center;pointer-events:none}
+    .tile .ph.hasAvatar{background:radial-gradient(circle at 50% 38%,#1e2d3c 0%,#0e141b 78%);padding:0}
+    .tile .ph.hasAvatar .avatarOff{width:100%;height:100%;padding:12px;box-sizing:border-box}
     .tile .name{position:absolute;left:8px;bottom:8px;background:rgba(15,20,28,.78);border:1px solid rgba(255,255,255,.08);padding:3px 7px;border-radius:4px;font-size:11px;max-width:calc(100% - 80px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .tile .badges{position:absolute;right:8px;top:8px;display:flex;gap:4px}
+    .tile .badges{position:absolute;right:8px;top:8px;display:flex;gap:4px;align-items:center;z-index:2}
     .badge{font-size:10px;padding:2px 6px;border-radius:4px;background:rgba(15,20,28,.82);border:1px solid rgba(255,255,255,.08);color:#ffcf99}
     .tile.speaking{box-shadow:0 0 0 2px #7ed957,0 0 18px rgba(126,217,87,.45);border-color:#7ed957}
     .tile .menu{position:absolute;left:8px;top:8px;display:none;flex-direction:column;gap:4px;background:rgba(20,28,38,.96);border:1px solid var(--line2);border-radius:4px;padding:6px;min-width:170px;z-index:5}
@@ -58,17 +60,35 @@
     button.mini{padding:3px 8px;font-size:10px;border-radius:3px}
     #copyConfirm{opacity:0;transition:opacity .45s ease;margin-left:6px;color:#7ed957;font-size:11px}
     #copyConfirm.show{opacity:1}
-    button.tool{display:inline-flex;align-items:center;gap:7px}
-    button.tool svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:0 0 auto}
-    button.tool .lbl{font-size:11px;line-height:1.2}
+    button.tool{position:relative;display:inline-flex;align-items:center;justify-content:center;width:38px;height:36px;padding:0;color:#dbe9f4}
+    button.tool svg{width:19px;height:19px;stroke:currentColor;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:0 0 auto}
+    button.tool .lbl{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+    button.tool[data-off="1"]{background:#5b252a;border-color:#b84a55;color:#ffd9dd}
+    button.tool[data-active="1"]{background:#24506b;border-color:var(--accent);color:#eaf6ff;box-shadow:inset 0 0 0 1px rgba(102,192,244,.25)}
+    #micBtn[data-off="1"]::after,#camBtn[data-off="1"]::after{content:"";position:absolute;left:50%;top:50%;width:24px;height:2px;background:#fff;border-radius:2px;transform:translate(-50%,-50%) rotate(-45deg);pointer-events:none;box-shadow:0 0 0 1px rgba(91,37,42,.9)}
     .settingsPop{display:none;flex-direction:column;gap:8px;position:absolute;right:12px;bottom:56px;background:rgba(20,28,38,.98);border:1px solid var(--line2);border-radius:6px;box-shadow:0 12px 32px rgba(0,0,0,.6);padding:10px;min-width:230px;max-height:300px;overflow-y:auto;z-index:31}
     .settingsPop.open{display:flex}
     .settingsPop label{min-width:0;flex:0 0 auto;flex-direction:row;align-items:center;justify-content:space-between;gap:8px}
     .settingsPop select{flex:1 1 auto;min-width:0}
-    .avatarOff{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;color:var(--muted);font-size:12px}
-    .avatarOff svg{width:44px;height:44px;stroke:#5c6773;fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+    .avatarOff{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;color:var(--muted);font-size:12px;text-align:center;padding:8px;max-width:100%}
+    .avatarOff .avCircle{width:68px;height:68px;border-radius:50%;display:flex;align-items:center;justify-content:center;font-size:24px;font-weight:700;color:#fff;letter-spacing:.5px;box-shadow:0 4px 14px rgba(0,0,0,.35),inset 0 0 0 2px rgba(255,255,255,.12);user-select:none;background:#3b4a5a}
+    .avatarOff .avName{font-size:13px;font-weight:600;color:#e6f2fb;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .avatarOff .avSub{font-size:11px;color:var(--muted)}
+    .tile.compact .avatarOff .avCircle{width:38px;height:38px;font-size:14px}
+    .tile.compact .avatarOff .avName{font-size:10px}
+    .tile.compact .avatarOff .avSub{display:none}
+    .qbadge{display:flex;align-items:flex-end;gap:2px;background:rgba(15,20,28,.82);border:1px solid rgba(255,255,255,.08);border-radius:4px;padding:3px 5px;height:20px;box-sizing:border-box}
+    .qbadge .qbar{display:block;width:3px;border-radius:1px;background:#48525e}
+    .qbadge[data-level="1"] .qbar.on{background:#e06c75}
+    .qbadge[data-level="2"] .qbar.on{background:#f0c674}
+    .qbadge[data-level="3"] .qbar.on,.qbadge[data-level="4"] .qbar.on{background:#7ed957}
+    .qbadge[data-level="0"] .qbar.on{background:#8f98a0}
+    .qDetails{display:flex;flex-direction:column;gap:2px;font-size:10px;color:var(--muted);border-top:1px solid var(--line);margin-top:2px;padding-top:4px}
+    .qDetails .qHead{color:var(--text);font-weight:600}
+    .qDetails .qRow{display:flex;justify-content:space-between;gap:8px}
+    .qDetails .qRow span:last-child{color:var(--text)}
     .volrow{display:flex;justify-content:space-between;font-size:10px;color:var(--muted)}
-    .chatBadge{display:none;min-width:16px;height:16px;line-height:16px;padding:0 4px;margin-left:6px;border-radius:8px;background:#c94f4f;color:#fff;font-size:9px;font-weight:700;text-align:center;vertical-align:middle}
+    .chatBadge{display:none;position:absolute;top:-5px;right:-5px;min-width:16px;height:16px;line-height:16px;padding:0 4px;border-radius:8px;background:#c94f4f;color:#fff;font-size:9px;font-weight:700;text-align:center;vertical-align:middle;pointer-events:none}
     .chatPanel{display:none;flex-direction:column;gap:6px;position:absolute;right:10px;bottom:64px;width:min(370px,calc(100% - 20px));max-height:48%;background:rgba(20,27,36,.98);border:1px solid var(--line2);border-radius:6px;box-shadow:0 12px 32px rgba(0,0,0,.6);padding:8px;z-index:30}
     .chatPanel.open{display:flex}
     .chatHead{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:12px;color:var(--text);font-weight:600}
@@ -118,7 +138,7 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
             <b id="countBadgeText">0</b>
           </span>
-          <button id="chatBtn" class="tool">Rumschatt<span class="chatBadge" id="chatBadge"></span></button>
+          <button id="chatBtn" class="tool" title="Rumschatt" aria-label="Rumschatt"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg><span class="lbl">Rumschatt</span><span class="chatBadge" id="chatBadge"></span></button>
         </div>
       </div>
       <div class="statusbar">
@@ -130,10 +150,10 @@
       <div class="gridWrap" id="gridWrap"><div class="grid" id="grid"></div></div>
       <div class="controls" id="controls">
         <button id="voiceBtn" class="tool" title="Brusreducering, högpass, närvarotopp och brusgrind aktiva." aria-label="Röstisolering"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4"/><path d="M8 7v10"/><path d="M12 4v16"/><path d="M16 7v10"/><path d="M20 10v4"/></svg><span class="lbl">Röstisolering: PÅ</span></button>
-        <button id="micBtn" class="tool" title="Slå på/av mikrofonen" aria-label="Mikrofon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v1a7 7 0 0 1-14 0v-1"/><path d="M12 18v4"/><path d="M8 22h8"/></svg><span class="lbl">Mikrofon: PÅ</span></button>
-        <button id="camBtn" class="tool" title="Slå på/av kameran" aria-label="Kamera"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg><span class="lbl">Kamera: PÅ</span></button>
-        <button id="fitBtn" class="tool" title="Video: fyll rutorn (beskärs)" aria-label="Videoformat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg><span class="lbl">Video: Fyll</span></button>
-        <button id="screenBtn" class="tool" title="Dela hela skärmen fönstret" aria-label="Skärmdelning"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg><span class="lbl">Dela skärm</span></button>
+        <button id="micBtn" class="tool" title="Mikrofon på. Klicka för att tysta." aria-label="Mikrofon på" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 10v1a7 7 0 0 1-14 0v-1"/><path d="M12 18v4"/><path d="M8 22h8"/></svg><span class="lbl">Mikrofon: PÅ</span></button>
+        <button id="camBtn" class="tool" title="Kamera på. Klicka för att stänga av." aria-label="Kamera på" aria-pressed="true"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/></svg><span class="lbl">Kamera: PÅ</span></button>
+        <button id="fitBtn" class="tool" title="Video: fyll rutorna (beskärs). Klicka för att passa hela bilden." aria-label="Videoformat"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg><span class="lbl">Video: Fyll</span></button>
+        <button id="screenBtn" class="tool" title="Dela hela skärmen eller ett fönster" aria-label="Skärmdelning"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></svg><span class="lbl">Dela skärm</span></button>
         <button id="fsBtn" class="tool" title="Visa i fullskärm" aria-label="Fullskärm"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg><span class="lbl">Fullskärm</span></button>
         <button id="settingsBtn" class="icon" title="Inställningar" aria-label="Inställningar"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"></path><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"></path></svg></button>
         <span class="spacer"></span>
@@ -158,7 +178,7 @@
     </div>
   </div>
 
-  <script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js"></script>
+  <script src="https://unpkg.com/peerjs@1.5.5/dist/peerjs.min.js" integrity="sha384-x0YgkOr/3UOZP2CRDxGW9e0Q+2Qjyr3uJrm4xU32Y7ZCNAo7Cc7bjhrZMi/dwczu" crossorigin="anonymous"></script>
   <script>
   (() => {
     const INVITE_PREFIX = "[SteamWebRTC]";
@@ -240,6 +260,11 @@
     let meterTimer = null;
     const speakingHold = new Map(); // peerId -> timestamp of last detected speech (ms)
     const SPEAKING_HOLD_MS = 300;
+    const QUALITY_POLL_MS = 2000;
+    let qualityTimer = null;
+    let qualityPollBusy = false;
+    const qualitySnapshots = new Map(); // peerId -> latest classified quality snapshot
+    const qualityPrev = new Map(); // peerId -> previous cumulative counters for interval math
     let selectedSpeakerId = "";
     let camSwitchToken = 0;
     let camAutoSwitchCount = 0;
@@ -255,9 +280,50 @@
     chatInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); sendRoomChat(); } });
 
     function setStatus(msg, isErr) { statusText.textContent = msg; statusText.className = isErr ? "err" : ""; }
-    // Toolbar buttons carry an inline SVG icon plus a .lbl span; state writes must
-    // target the label only so the icon survives.
-    function setToolLabel(btn, text) { const lbl = btn.querySelector(".lbl"); if (lbl) lbl.textContent = text; else btn.textContent = text; }
+    // Toolbar buttons are icon-only; the .lbl span stays in the DOM visually
+    // hidden for accessibility and is mirrored into title/aria-label.
+    function setToolLabel(btn, text) {
+      if (!btn) return;
+      const lbl = btn.querySelector(".lbl");
+      if (lbl) lbl.textContent = text; else btn.textContent = text;
+      btn.title = text || "";
+      if (text) btn.setAttribute("aria-label", text);
+    }
+    function setToolHelp(btn, help) {
+      if (!btn) return;
+      btn.title = help || "";
+      if (help) btn.setAttribute("aria-label", help);
+    }
+    function setToolOff(btn, off) {
+      if (!btn) return;
+      if (off) btn.dataset.off = "1"; else delete btn.dataset.off;
+      btn.setAttribute("aria-pressed", off ? "false" : "true");
+    }
+    function setToolActive(btn, active) {
+      if (!btn) return;
+      if (active) btn.dataset.active = "1"; else delete btn.dataset.active;
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+    function setMicButtonState(on) {
+      setToolLabel(micBtn, on ? "Mikrofon: PÅ" : "Mikrofon: AV");
+      setToolOff(micBtn, !on);
+      setToolHelp(micBtn, on ? "Mikrofon på. Klicka för att tysta." : "Mikrofonen är tystad. Klicka för att slå på.");
+    }
+    function setCamButtonState(on) {
+      setToolLabel(camBtn, on ? "Kamera: PÅ" : "Kamera: AV");
+      setToolOff(camBtn, !on);
+      setToolHelp(camBtn, on ? "Kamera på. Klicka för att stänga av." : "Kamera av. Klicka för att slå på.");
+    }
+    function setScreenButtonState(sharing) {
+      setToolLabel(screenBtn, sharing ? "Sluta dela skärm" : "Dela skärm");
+      setToolActive(screenBtn, sharing);
+      setToolHelp(screenBtn, sharing ? "Delar skärm. Klicka för att sluta dela." : "Dela hela skärmen eller ett fönster.");
+    }
+    function updateFsButtonState() {
+      const isFs = !!document.fullscreenElement;
+      setToolLabel(fsBtn, isFs ? "Avsluta fullskärm" : "Fullskärm");
+      setToolHelp(fsBtn, isFs ? "Avsluta fullskärm (Esc)" : "Visa i fullskärm");
+    }
     function safeName(v, fallback){ const s = typeof v === "string" ? v.replace(/[\u0000-\u001f\u007f]/g," ").replace(/\s+/g," ").trim() : ""; if(!s) return fallback; return s.slice(0,32); }
     function safePeerId(v){ const s = typeof v === "string" ? v.trim() : ""; return /^[a-zA-Z0-9:_-]{1,128}$/.test(s) ? s : null; }
     function isObject(v){ return !!v && typeof v === "object"; }
@@ -267,6 +333,45 @@
     function closeDc(dc) { try { dc && dc.close && dc.close(); } catch {} }
     function closeMc(mc) { try { mc && mc.close && mc.close(); } catch {} }
     function safeSend(dc, payload) { if (!dc || !dc.open) return; try { dc.send(payload); } catch (e) { console.warn("send failed", e); } }
+    // Prefer a direct DataConnection per peer and fall back to the coordinator
+    // link (host: participant's coordinatorPeer connection; guest: the shared
+    // coordinatorConn to the host) so one recipient never gets duplicate sends.
+    function participantDataConn(peerId) {
+      if (!state || !peerId) return null;
+      const p = state.participants.get(peerId);
+      if (p && p.dataConn && p.dataConn.open) return p.dataConn;
+      if (p && p.coordConn && p.coordConn.open) return p.coordConn;
+      if (peerId === state.coordinatorLocalId && state.coordinatorConn && state.coordinatorConn.open) return state.coordinatorConn;
+      return (p && (p.dataConn || p.coordConn)) || null;
+    }
+    // The coordinator DataConnection is addressed by the room peer id, but the
+    // coordinator's own packets carry its real local peer id in "announce".
+    // Remember that id so media-state/chat/quality stay attributed to the host.
+    function resolveCoordinatorSender(coordinatorId, data) {
+      if (!state) return coordinatorId;
+      if (isObject(data) && data.type === "announce") {
+        const announced = safePeerId(data.peerId);
+        if (announced) state.coordinatorLocalId = announced;
+      }
+      return state.coordinatorLocalId || coordinatorId;
+    }
+    function sendToPeer(peerId, payload) { safeSend(participantDataConn(peerId), payload); }
+    function broadcastToPeers(payload) {
+      if (!state) return;
+      const sent = new Set();
+      for (const peerId of state.participants.keys()) {
+        const conn = participantDataConn(peerId);
+        if (conn && conn.open && !sent.has(conn)) { sent.add(conn); safeSend(conn, payload); }
+      }
+      if (state.coordinatorConn && state.coordinatorConn.open && !sent.has(state.coordinatorConn)) {
+        sent.add(state.coordinatorConn); safeSend(state.coordinatorConn, payload);
+      }
+    }
+    function onConnOpen(conn, fn) {
+      if (!conn) return;
+      if (conn.open) { try { fn(); } catch (e) { console.warn("open handler failed", e); } return; }
+      conn.on("open", fn);
+    }
     function createPeer(id) { return new Peer(id, { debug: 0, config: { iceServers: STUN_SERVERS } }); }
     function waitForOpen(peer, timeoutMs) {
       return new Promise((resolve, reject) => {
@@ -275,6 +380,54 @@
         peer.once("open", (id) => { if (done) return; done = true; clearTimeout(timer); resolve(id); });
         peer.once("error", (err) => { if (done) return; done = true; clearTimeout(timer); reject(err); });
       });
+    }
+
+    // --- Pure helpers (mirrors src/roomLogic.ts) ---
+    // Deterministic mesh initiation: lower PeerJS id always initiates data +
+    // camera calls so two peers never both call (glare) and never both stay silent.
+    function shouldInitiatePeerConnection(localPeerId, remotePeerId) {
+      if (!localPeerId || !remotePeerId || localPeerId === remotePeerId) return false;
+      return localPeerId < remotePeerId;
+    }
+    function initialsForName(name) {
+      const parts = (name || "").trim().split(/\s+/).filter(Boolean);
+      if (parts.length === 0) return "?";
+      const chars = (s) => Array.from(s);
+      if (parts.length === 1) return chars(parts[0]).slice(0, 2).join("").toUpperCase();
+      return (chars(parts[0])[0] + chars(parts[parts.length - 1])[0]).toUpperCase();
+    }
+    function hueForName(name) {
+      let hash = 0;
+      for (const ch of (name || "")) { const cp = ch.codePointAt(0); if (cp != null) hash = (hash * 31 + cp) >>> 0; }
+      return hash % 360;
+    }
+    const QUALITY_LABELS = ["Ingen anslutning", "Dålig", "Okej", "Bra", "Utmärkt"];
+    function classifyConnectionQuality(input) {
+      const cs = String((input && input.connectionState) || "").toLowerCase();
+      if (cs === "failed" || cs === "closed" || cs === "disconnected") return { level: 0, label: QUALITY_LABELS[0] };
+      const rtt = typeof (input && input.rttMs) === "number" && Number.isFinite(input.rttMs) && input.rttMs >= 0 ? input.rttMs : null;
+      const loss = typeof (input && input.packetLossPct) === "number" && Number.isFinite(input.packetLossPct) ? Math.max(0, input.packetLossPct) : null;
+      const jitter = typeof (input && input.jitterMs) === "number" && Number.isFinite(input.jitterMs) && input.jitterMs >= 0 ? input.jitterMs : null;
+      if (rtt == null && loss == null && jitter == null) {
+        if (cs === "new" || cs === "connecting" || cs === "checking" || cs === "connected" || cs === "completed") return { level: 0, label: "Ansluter..." };
+        return { level: 0, label: "Okänd" };
+      }
+      let level = 4;
+      const apply = (candidate) => { if (candidate < level) level = candidate; };
+      if (rtt != null) { if (rtt > 300) apply(1); else if (rtt > 150) apply(2); else if (rtt > 80) apply(3); }
+      if (loss != null) { if (loss > 5) apply(1); else if (loss > 1.5) apply(2); else if (loss > 0.5) apply(3); }
+      if (jitter != null) { if (jitter > 60) apply(1); else if (jitter > 30) apply(2); else if (jitter > 15) apply(3); }
+      return { level, label: QUALITY_LABELS[level] };
+    }
+    function computeIntervalPacketLossPct(prev, cur) {
+      if (!prev || !cur) return null;
+      if (!Number.isFinite(prev.packetsLost) || !Number.isFinite(prev.packetsReceived)) return null;
+      if (!Number.isFinite(cur.packetsLost) || !Number.isFinite(cur.packetsReceived)) return null;
+      const dLost = Math.max(0, cur.packetsLost - prev.packetsLost);
+      const dReceived = Math.max(0, cur.packetsReceived - prev.packetsReceived);
+      const total = dLost + dReceived;
+      if (total <= 0) return 0;
+      return Math.min(100, Math.max(0, (dLost / total) * 100));
     }
 
     // --- Discord-style voice isolation (mirrors frontend/audioFilter.ts) ---
@@ -332,6 +485,8 @@
       const timer = setInterval(tick, 20); tick();
       return {
         outputTrack,
+        context: ctx,
+        resume() { try { if (ctx && ctx.state === "suspended") ctx.resume().catch(() => {}); } catch {} },
         dispose() {
           if (disposed) return; disposed = true;
           try { clearInterval(timer); } catch {}
@@ -341,10 +496,24 @@
         }
       };
     }
+    // Browsers may create the AudioContext suspended after the permission prompt;
+    // resume every graph on the next user gesture so the mic never sends silence.
+    function resumeAudioContexts() {
+      try {
+        const proc = state && state.voiceIsolation;
+        if (proc) {
+          if (typeof proc.resume === "function") proc.resume();
+          else if (proc.context && proc.context.state === "suspended") proc.context.resume().catch(() => {});
+        }
+      } catch {}
+      for (const m of audioMeters.values()) { try { if (m.ctx.state === "suspended") m.ctx.resume().catch(() => {}); } catch {} }
+    }
+    document.addEventListener("pointerdown", resumeAudioContexts, true);
+    document.addEventListener("keydown", resumeAudioContexts, true);
     function setVoiceButton() {
       setToolLabel(voiceBtn, "Röstisolering: " + (voiceIsolationEnabled ? "PÅ" : "AV"));
-      voiceBtn.style.backgroundColor = voiceIsolationEnabled ? "" : "#6b4f1d";
-      voiceBtn.title = voiceIsolationEnabled ? "Brusreducering, högpass, närvarotopp och brusgrind aktiva." : "Rå mikrofonsignal skickas.";
+      setToolActive(voiceBtn, voiceIsolationEnabled);
+      setToolHelp(voiceBtn, voiceIsolationEnabled ? "Röstisolering på: brusreducering, högpass, närvarotopp och brusgrind aktiva. Klicka för att stänga av." : "Röstisolering av: rå mikrofonsignal skickas. Klicka för att slå på.");
     }
     function disposeVoiceIsolation() {
       if (!state || !state.voiceIsolation) return;
@@ -367,6 +536,7 @@
       }
       state.voiceIsolation = proc;
       proc.outputTrack.enabled = raw.enabled;
+      if (typeof proc.resume === "function") proc.resume();
       try { stream.removeTrack(raw); } catch {}
       try { stream.addTrack(proc.outputTrack); } catch {}
     }
@@ -392,7 +562,7 @@
       let next = raw;
       if (voiceIsolationEnabled) {
         const proc = createVoiceIsolation(raw);
-        if (proc) { state.voiceIsolation = proc; next = proc.outputTrack; }
+        if (proc) { state.voiceIsolation = proc; next = proc.outputTrack; if (typeof proc.resume === "function") proc.resume(); }
         else { voiceIsolationEnabled = false; try { localStorage.setItem(VOICE_KEY, "0"); } catch {} setVoiceButton(); }
       }
       next.enabled = wasEnabled;
@@ -456,15 +626,14 @@
       chatOpen = !!open;
       chatPanel.classList.toggle("open", chatOpen);
       chatBtn.classList.toggle("active", chatOpen);
+      setToolActive(chatBtn, chatOpen);
       if (chatOpen) { chatUnread = 0; updateChatBadge(); chatList.scrollTop = chatList.scrollHeight; setTimeout(() => chatInput.focus(), 0); }
     }
     function sendRoomChat() {
       if (!state) { chatStatus.textContent = "Inte ansluten till rummet än."; return; }
       const msg = createChatPacket(chatInput.value);
       if (!msg) { chatStatus.textContent = "Skriv ett meddelande först (max 500 tecken)."; return; }
-      const sent = new Set();
-      for (const p of state.participants.values()) { if (p.dataConn && !sent.has(p.dataConn)) { sent.add(p.dataConn); safeSend(p.dataConn, msg); } }
-      if (state.coordinatorConn && !sent.has(state.coordinatorConn)) safeSend(state.coordinatorConn, msg);
+      broadcastToPeers(msg);
       appendChat(msg, true);
       chatInput.value = ""; chatStatus.textContent = "";
     }
@@ -476,16 +645,18 @@
     function ensureParticipant(peerId, displayName, isGuest) {
       if (!state) return null;
       let p = state.participants.get(peerId);
-      if (!p) { p = { peerId, displayName: displayName || peerId, stream: null, screenStream: null, mediaConn: null, screenConn: null, incomingScreenConn: null, dataConn: null, isGuest: !!isGuest }; state.participants.set(peerId, p); updateCount(); }
+      if (!p) { p = { peerId, displayName: displayName || peerId, stream: null, screenStream: null, mediaConn: null, screenConn: null, incomingScreenConn: null, dataConn: null, coordConn: null, isGuest: !!isGuest }; state.participants.set(peerId, p); updateCount(); }
       else { if (displayName && p.displayName !== displayName) { p.displayName = displayName; } if (isGuest) p.isGuest = true; }
       return p;
     }
     function removeParticipant(peerId, ownerState) {
       const s = ownerState || state; if (!s) return;
       const p = s.participants.get(peerId); if (!p) return;
-      closeMc(p.mediaConn); closeMc(p.screenConn); closeMc(p.incomingScreenConn); closeDc(p.dataConn);
+      closeMc(p.mediaConn); closeMc(p.screenConn); closeMc(p.incomingScreenConn); closeDc(p.dataConn); closeDc(p.coordConn);
       stopStream(p.stream); stopStream(p.screenStream);
       s.participants.delete(peerId);
+      qualitySnapshots.delete(peerId);
+      qualityPrev.delete(peerId);
       removeRemoteTilesForPeer(peerId);
       updateCount();
     }
@@ -495,7 +666,7 @@
       for (const p of state.participants.values()) list.push({ peerId: p.peerId, displayName: p.displayName || p.peerId, isGuest: !!p.isGuest });
       const seen = new Set(); return list.filter(p => { if (seen.has(p.peerId)) return false; seen.add(p.peerId); return true; });
     }
-    function broadcastRoster() { if (!state || !state.isCoordinator) return; const roster = participantList(); for (const p of state.participants.values()) safeSend(p.dataConn, { type: "roster", participants: roster }); }
+    function broadcastRoster() { if (!state || !state.isCoordinator) return; const roster = participantList(); for (const peerId of state.participants.keys()) sendToPeer(peerId, { type: "roster", participants: roster }); }
     function knownPeerIds() {
       const ids = new Set();
       if (state.localPeer && state.localPeer.id) ids.add(state.localPeer.id);
@@ -563,8 +734,8 @@
     let videoFillMode = true;
     function applyVideoFitMode() {
       for (const t of tiles.values()) { if (t.kind !== "camera") continue; t.video.classList.toggle("cover", videoFillMode); t.video.classList.toggle("contain", !videoFillMode); }
-      fitBtn.title = videoFillMode ? "Video: fyll rutorn (beskärs)" : "Video: passa hela bilden (bokstavsband)";
-      const lbl = fitBtn.querySelector(".lbl"); if (lbl) lbl.textContent = videoFillMode ? "Video: Fyll" : "Video: Passa";
+      setToolLabel(fitBtn, videoFillMode ? "Video: Fyll" : "Video: Passa");
+      setToolHelp(fitBtn, videoFillMode ? "Video: fyll rutorna (beskärs). Klicka för att passa hela bilden." : "Video: passa hela bilden (bokstavsband). Klicka för att fylla rutorna.");
     }
 
     function computeGridLayout(count, width, height) {
@@ -589,7 +760,13 @@
       video.className = (kind === "screen") ? "" : (videoFillMode ? "cover" : "contain");
       const ph = document.createElement("div"); ph.className = "ph"; ph.textContent = peerId === "local" ? (kind === "screen" ? "Din skärm" : "Ingen kamerabild") : (kind === "screen" ? "Väntar på skärm..." : "Väntar på video...");
       const nameEl = document.createElement("div"); nameEl.className = "name"; nameEl.textContent = name;
-      const badges = document.createElement("div"); badges.className = "badges"; const mutedBadge = document.createElement("div"); mutedBadge.className = "badge"; mutedBadge.textContent = "Tystad"; mutedBadge.style.display = "none"; badges.appendChild(mutedBadge);
+      const badges = document.createElement("div"); badges.className = "badges";
+      if (peerId !== "local" && kind === "camera") {
+        const qBadge = document.createElement("div"); qBadge.className = "qbadge"; qBadge.dataset.level = "0"; qBadge.title = "Anslutningskvalitet"; qBadge.setAttribute("role", "img"); qBadge.setAttribute("aria-label", "Anslutningskvalitet");
+        for (const h of [4, 7, 10, 13]) { const bar = document.createElement("span"); bar.className = "qbar"; bar.style.height = h + "px"; qBadge.appendChild(bar); }
+        badges.appendChild(qBadge);
+      }
+      const mutedBadge = document.createElement("div"); mutedBadge.className = "badge"; mutedBadge.textContent = "Tystad"; mutedBadge.style.display = "none"; badges.appendChild(mutedBadge);
       const menu = document.createElement("div"); menu.className = "menu"; const menuTitle = document.createElement("div"); menuTitle.className = "mini"; menuTitle.textContent = name; menu.appendChild(menuTitle);
       const bigBtn = document.createElement("button"); bigBtn.textContent = "Visa stort"; menu.appendChild(bigBtn);
       let vol = null, volVal = null, muteBtn = null;
@@ -601,8 +778,19 @@
         vol.onclick = (e)=>e.stopPropagation();
         const qRow = document.createElement("div"); qRow.className = "volrow"; const qLab = document.createElement("span"); qLab.textContent = "Kvalitet"; qRow.appendChild(qLab);
         const qSel = document.createElement("select"); fillQualitySelect(qSel, INCOMING_QUALITY_OPTIONS);
-        qSel.onchange = () => { const mh = Number(qSel.value); if (!QUALITY_MAX_HEIGHTS.includes(mh)) return; const p = state && state.participants.get(peerId); safeSend(p && p.dataConn, { type: "quality-request", maxHeight: mh }); };
+        qSel.onchange = () => { const mh = Number(qSel.value); if (!QUALITY_MAX_HEIGHTS.includes(mh)) return; if (state && state.participants.get(peerId)) sendToPeer(peerId, { type: "quality-request", maxHeight: mh }); };
         qSel.onclick = (e)=>e.stopPropagation(); menu.appendChild(qRow); menu.appendChild(qSel);
+        if (kind === "camera") {
+          const qDetails = document.createElement("div"); qDetails.className = "qDetails";
+          const qHead = document.createElement("div"); qHead.className = "qHead"; qHead.textContent = "Anslutning"; qDetails.appendChild(qHead);
+          for (const item of [["label", "Kvalitet"], ["rtt", "Ping"], ["loss", "Paketförlust"], ["jitter", "Jitter"], ["bitrate", "Bitrate"], ["route", "Väg"]]) {
+            const qRow2 = document.createElement("div"); qRow2.className = "qRow";
+            const qKey = document.createElement("span"); qKey.textContent = item[1];
+            const qVal = document.createElement("span"); qVal.textContent = "–"; qVal.dataset.q = item[0];
+            qRow2.append(qKey, qVal); qDetails.appendChild(qRow2);
+          }
+          menu.appendChild(qDetails);
+        }
       }
       bigBtn.onclick = (e) => { e.stopPropagation(); spotlightId = spotlightId === key ? null : key; layoutTiles(); closeMenus(); };
       tile.onclick = (e) => { if (e.target.closest("button,input,select")) return; const was = menu.classList.contains("open"); closeMenus(); menu.classList.toggle("open", !was); };
@@ -661,8 +849,20 @@
       const key = tileKey(peerId, kind);
       const existing = tiles.get(key);
       const label = name + (kind === "screen" ? " (skärm)" : (peerId === "local" ? " (du)" : ""));
-      if (existing) { existing.nameEl.textContent = label; existing.menu.querySelector(".mini").textContent = label; return existing; }
-      const rec = makeTile(peerId, kind, label); tiles.set(key, rec); layoutTiles(); return rec;
+      if (existing) {
+        existing.nameEl.textContent = label; existing.menu.querySelector(".mini").textContent = label;
+        if (existing.ph.querySelector(".avatarOff")) renderCameraOffAvatar(existing.ph, name);
+        return existing;
+      }
+      const rec = makeTile(peerId, kind, label);
+      rec.qBadge = rec.tile.querySelector(".qbadge");
+      rec.qDetails = rec.tile.querySelector(".qDetails");
+      tiles.set(key, rec); layoutTiles();
+      if (peerId !== "local" && kind === "camera") {
+        if (qualitySnapshots.has(peerId)) updatePeerQualityUi(peerId, qualitySnapshots.get(peerId));
+        else void pollPeerQuality(peerId);
+      }
+      return rec;
     }
 
     async function applySinkIdToVideo(video, sinkId) {
@@ -682,7 +882,7 @@
       if (rec.video.srcObject !== stream) rec.video.srcObject = stream;
       const play = () => { rec.video.play().catch(() => {
         const unlock = () => {
-          try { for (const m of audioMeters.values()) { try { if (m.ctx.state === "suspended") m.ctx.resume().catch(()=>{}); } catch {} } } catch {}
+          resumeAudioContexts();
           try { for (const other of tiles.values()) { if (other.peerId === "local") continue; try { other.video.play().catch(()=>{}); } catch {} } } catch {}
           try { rec.video.play().catch(()=>{}); } catch {}
           document.removeEventListener("pointerdown", unlock, true);
@@ -693,17 +893,40 @@
       }); };
       play();
       if (!isLocal) void applySinkIdToVideo(rec.video, selectedSpeakerId);
-      const hasMedia = !!(stream && (stream.getVideoTracks().length > 0 || stream.getAudioTracks().length > 0));
-      // Remote tiles keep the avatar placeholder visible while that peer's camera is off.
-      const remoteCamOff = () => { if (isLocal) return false; const p = state ? state.participants.get(rec.peerId) : null; return !!(p && p.cameraOff); };
-      rec.video.onloadedmetadata = () => { play(); if (hasMedia && !remoteCamOff()) rec.ph.style.display = "none"; };
-      if (hasMedia && !remoteCamOff()) rec.ph.style.display = "none";
+      if (isLocal) {
+        if (rec.kind === "screen" && stream && stream.getVideoTracks().some(t => t.readyState === "live")) { clearPlaceholder(rec.ph); rec.ph.style.display = "none"; }
+        return;
+      }
+      const remotePlayer = () => (state ? state.participants.get(rec.peerId) : null);
+      const hasLiveVideo = () => !!(stream && stream.getVideoTracks().some(t => t.readyState === "live" && !t.muted));
+      const refreshPlaceholder = () => {
+        if (!state) return;
+        const p = remotePlayer();
+        const name = (p && p.displayName) || rec.peerId;
+        if (rec.kind === "screen") {
+          if (hasLiveVideo()) { clearPlaceholder(rec.ph); rec.ph.style.display = "none"; }
+          else renderWaitingPlaceholder(rec.ph, "Väntar på skärm...");
+          return;
+        }
+        const camOff = !!(p && p.cameraOff);
+        const videoTracks = stream ? stream.getVideoTracks() : [];
+        const liveVideo = videoTracks.find(t => t.readyState === "live" && !t.muted);
+        if (camOff || videoTracks.length === 0) {
+          renderCameraOffAvatar(rec.ph, name);
+          return;
+        }
+        if (liveVideo) { clearPlaceholder(rec.ph); rec.ph.style.display = "none"; }
+        else renderCameraOffAvatar(rec.ph, name);
+      };
+      rec.video.onloadedmetadata = () => { play(); refreshPlaceholder(); };
+      refreshPlaceholder();
       if (stream) {
         for (const tr of stream.getTracks()) {
-          tr.onunmute = () => { if (!remoteCamOff()) rec.ph.style.display = "none"; play(); };
-          tr.onmute = () => { if (stream.getVideoTracks().every(v => !v.enabled || v.muted) && stream.getAudioTracks().length === 0) rec.ph.style.display = "flex"; };
-          tr.onended = () => { if (stream.getTracks().every(x => x.readyState === "ended")) rec.ph.style.display = "flex"; };
+          tr.onunmute = () => { refreshPlaceholder(); play(); };
+          tr.onmute = () => { refreshPlaceholder(); };
+          tr.onended = () => { refreshPlaceholder(); };
         }
+        try { stream.addEventListener("addtrack", refreshPlaceholder); } catch {}
       }
     }
 
@@ -777,7 +1000,7 @@
       let outgoing = newRaw;
       if (voiceIsolationEnabled) {
         const proc = createVoiceIsolation(newRaw);
-        if (proc) { state.voiceIsolation = proc; outgoing = proc.outputTrack; }
+        if (proc) { state.voiceIsolation = proc; outgoing = proc.outputTrack; if (typeof proc.resume === "function") proc.resume(); }
       }
       outgoing.enabled = newRaw.enabled;
       try { state.localStream.addTrack(outgoing); } catch {}
@@ -944,22 +1167,22 @@
       chatInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); sendRoomChat(); } });
       micBtn.onclick = async () => {
         if (!state.localStream) return;
-        let tracks = state.localStream.getAudioTracks();
+        const tracks = state.localStream.getAudioTracks();
         if (tracks.length === 0) {
-          try { await replaceLocalAudioTrack(micSelect.value || ""); tracks = state.localStream.getAudioTracks(); } catch (e) { setStatus("Kunne inte aktivera mikrofon: " + ((e&&e.message)||e), true); return; }
+          try { await replaceLocalAudioTrack(micSelect.value || ""); } catch (e) { setStatus("Kunde inte aktivera mikrofon: " + ((e&&e.message)||e), true); syncLocalTileUi(); }
+          return;
         }
         const enabled = !tracks[0].enabled; for (const t of tracks) t.enabled = enabled;
-        setToolLabel(micBtn, enabled ? "Mikrofon: PÅ" : "Mikrofon: AV"); micBtn.style.backgroundColor = enabled ? "" : "#6b4f1d";
         syncLocalTileUi(); publishMediaState();
       };
       camBtn.onclick = async () => {
         if (!state.localStream) return;
-        let tracks = state.localStream.getVideoTracks();
+        const tracks = state.localStream.getVideoTracks();
         if (tracks.length === 0) {
-          try { await replaceLocalVideoTrack(camSelect.value || ""); tracks = state.localStream.getVideoTracks(); } catch (e) { setStatus("Kunne inte aktivera kamera: " + ((e&&e.message)||e), true); setToolLabel(camBtn, "Kamera: AV"); camBtn.style.backgroundColor = "#6b4f1d"; syncLocalTileUi(); return; }
+          try { await replaceLocalVideoTrack(camSelect.value || ""); } catch (e) { setStatus("Kunde inte aktivera kamera: " + ((e&&e.message)||e), true); syncLocalTileUi(); }
+          return;
         }
         const enabled = !tracks[0].enabled; for (const t of tracks) t.enabled = enabled;
-        setToolLabel(camBtn, enabled ? "Kamera: PÅ" : "Kamera: AV"); camBtn.style.backgroundColor = enabled ? "" : "#6b4f1d";
         syncLocalTileUi(); publishMediaState();
       };
       screenBtn.onclick = async () => {
@@ -973,11 +1196,11 @@
           if (!document.fullscreenElement) {
             if (callPanel.requestFullscreen) await callPanel.requestFullscreen();
             else if (app.requestFullscreen) await app.requestFullscreen();
-            setToolLabel(fsBtn, "Avsluta fullskärm");
-          } else { await document.exitFullscreen(); setToolLabel(fsBtn, "Fullskärm"); }
-        } catch (e) { setStatus("Kunde inte växla fullskärm.", true); }
+          } else { await document.exitFullscreen(); }
+          updateFsButtonState();
+        } catch (e) { setStatus("Kunde inte växla fullskärm.", true); updateFsButtonState(); }
       };
-      document.addEventListener("fullscreenchange", () => { setToolLabel(fsBtn, document.fullscreenElement ? "Avsluta fullskärm" : "Fullskärm"); layoutTiles(); });
+      document.addEventListener("fullscreenchange", () => { updateFsButtonState(); layoutTiles(); });
       micSelect.onchange = async () => { if (!state) return; try { await replaceLocalAudioTrack(micSelect.value || ""); setStatus("Mikrofon bytt.", false); } catch (e) { setStatus("Kunde inte byta mikrofon: " + ((e&&e.message)||e), true); } };
       camSelect.onchange = async (e) => { if (e && e.isTrusted) camAutoSwitchCount = 0; if (!state) return; try { await replaceLocalVideoTrack(camSelect.value || ""); setStatus("Kamera bytt.", false); } catch (e) { setStatus("Kunde inte byta kamera: " + ((e&&e.message)||e), true); } };
       speakerSelect.onchange = async () => { selectedSpeakerId = speakerSelect.value || ""; await applySpeakerToAll(); setStatus(selectedSpeakerId ? "Högtalare bytt." : "Högtalare: systemstandard.", false); };
@@ -1005,8 +1228,12 @@
       const localId = state.localPeer && state.localPeer.id; if (!localId || !remotePeerId || localId === remotePeerId) return;
       if (remotePeerId === coordinatorIdFor(state.roomId)) return;
       const existing = state.participants.get(remotePeerId);
-      if (localId < remotePeerId) {
-        if (!existing || !existing.dataConn || !existing.dataConn.open) {
+      // Host <-> guest already share the reliable coordinator DataConnection;
+      // do not duplicate it with a second direct channel.
+      const hasCoordLink = !!(existing && existing.coordConn && existing.coordConn.open)
+        || !!(state.coordinatorConn && state.coordinatorConn.open && remotePeerId === state.coordinatorLocalId);
+      if (shouldInitiatePeerConnection(localId, remotePeerId)) {
+        if (!hasCoordLink && (!existing || !existing.dataConn || !existing.dataConn.open)) {
           try { const dconn = state.localPeer.connect(remotePeerId, { reliable: true, metadata: { displayName: state.localDisplayName } }); if (dconn) setupDataConn(dconn); } catch (e) { console.warn("data connect failed", e); }
         }
         if (!existing || !existing.mediaConn) placeCameraCall(remotePeerId);
@@ -1015,9 +1242,7 @@
     }
     function broadcastScreenState(active) {
       if (!state) return;
-      const payload = { type: active ? "screen-start" : "screen-stop", peerId: state.localPeer && state.localPeer.id, displayName: state.localDisplayName };
-      for (const p of state.participants.values()) safeSend(p.dataConn, payload);
-      if (state.coordinatorConn && state.coordinatorConn.open) safeSend(state.coordinatorConn, payload);
+      broadcastToPeers({ type: active ? "screen-start" : "screen-stop", peerId: state.localPeer && state.localPeer.id, displayName: state.localDisplayName });
     }
     function localMediaStatePayload() {
       const audio = state && state.localStream ? state.localStream.getAudioTracks() : [];
@@ -1026,9 +1251,7 @@
     }
     function publishMediaState() {
       if (!state) return;
-      const payload = localMediaStatePayload();
-      for (const p of state.participants.values()) safeSend(p.dataConn, payload);
-      if (state.coordinatorConn && state.coordinatorConn.open) safeSend(state.coordinatorConn, payload);
+      broadcastToPeers(localMediaStatePayload());
     }
     // Incoming quality-request ladder, mirrors parseQualityRequest in src/roomLogic.ts.
     const QUALITY_MAX_HEIGHTS = [0, 360, 480, 720];
@@ -1080,31 +1303,47 @@
         }
       }
     }
-    // Avatar placeholder for a tile whose camera is off: profile icon, name, label.
+    function clearPlaceholder(ph) {
+      ph.textContent = "";
+      ph.classList.remove("hasAvatar");
+    }
+    function renderWaitingPlaceholder(ph, text) {
+      clearPlaceholder(ph);
+      ph.textContent = text;
+      ph.style.display = "flex";
+    }
+    // Discord-style avatar placeholder for a tile whose camera is off/missing:
+    // deterministic colored initials circle, display name and Swedish label.
     function renderCameraOffAvatar(ph, name) {
       ph.textContent = "";
-      const NS = "http://www.w3.org/2000/svg";
+      ph.classList.add("hasAvatar");
+      const displayName = name || "";
+      const hue = hueForName(displayName);
       const wrap = document.createElement("div"); wrap.className = "avatarOff";
-      const svg = document.createElementNS(NS, "svg"); svg.setAttribute("viewBox", "0 0 24 24"); svg.setAttribute("aria-hidden", "true");
-      const head = document.createElementNS(NS, "circle"); head.setAttribute("cx", "12"); head.setAttribute("cy", "8.5"); head.setAttribute("r", "3.75");
-      const shoulders = document.createElementNS(NS, "path"); shoulders.setAttribute("d", "M4.5 20c1.4-3.6 4.2-5.25 7.5-5.25s6.1 1.65 7.5 5.25");
-      svg.append(head, shoulders);
-      const nameEl = document.createElement("div"); nameEl.textContent = name || "";
-      const label = document.createElement("div"); label.textContent = "Kamera av";
-      wrap.append(svg, nameEl, label);
+      const circle = document.createElement("div"); circle.className = "avCircle";
+      circle.textContent = initialsForName(displayName);
+      circle.style.background = "linear-gradient(135deg,hsl(" + hue + " 62% 48%),hsl(" + ((hue + 32) % 360) + " 58% 34%))";
+      const nameEl = document.createElement("div"); nameEl.className = "avName"; nameEl.textContent = displayName;
+      const label = document.createElement("div"); label.className = "avSub"; label.textContent = "Kamera av";
+      wrap.append(circle, nameEl, label);
       ph.appendChild(wrap);
+      ph.style.display = "flex";
     }
-    // Keep the local tile's mic badge and camera-off placeholder in sync with track state.
+    // Keep the local tile's mic badge, avatar and toolbar states in sync with track state.
     function syncLocalTileUi() {
       if (!state) return;
-      const rec = tiles.get(tileKey("local", "camera")); if (!rec) return;
       const audioTracks = state.localStream ? state.localStream.getAudioTracks() : [];
       const videoTracks = state.localStream ? state.localStream.getVideoTracks() : [];
       const micOn = audioTracks.some(t => t.enabled);
-      rec.mutedBadge.style.display = micOn ? "none" : "block";
-      if (videoTracks.length === 0) { rec.ph.textContent = "Ingen kamerabild"; rec.ph.style.display = "flex"; }
-      else if (!videoTracks.some(t => t.enabled && t.readyState === "live")) { renderCameraOffAvatar(rec.ph, state.localDisplayName || "Du"); rec.ph.style.display = "flex"; }
-      else { rec.ph.textContent = ""; rec.ph.style.display = "none"; }
+      const camOn = videoTracks.some(t => t.enabled && t.readyState === "live");
+      setMicButtonState(micOn);
+      setCamButtonState(camOn);
+      const rec = tiles.get(tileKey("local", "camera"));
+      if (rec) {
+        rec.mutedBadge.style.display = micOn ? "none" : "block";
+        if (!camOn) renderCameraOffAvatar(rec.ph, state.localDisplayName || "Du");
+        else { clearPlaceholder(rec.ph); rec.ph.style.display = "none"; }
+      }
       layoutTiles();
     }
     function refreshParticipantMediaUi(peerId) {
@@ -1112,17 +1351,201 @@
       const p = state.participants.get(peerId); if (!p) return;
       const rec = tiles.get(tileKey(peerId, "camera")); if (!rec) return;
       rec.mutedBadge.style.display = p.micMuted ? "block" : "none";
-      const hasVideo = !!(p.stream && p.stream.getVideoTracks().length);
-      if (p.cameraOff) { renderCameraOffAvatar(rec.ph, p.displayName || peerId); rec.ph.style.display = "flex"; }
-      else if (!hasVideo) { rec.ph.textContent = "Väntar på video..."; rec.ph.style.display = "flex"; }
-      else { rec.ph.textContent = ""; rec.ph.style.display = "none"; }
+      const name = p.displayName || peerId;
+      const videoTracks = p.stream ? p.stream.getVideoTracks() : [];
+      const liveVideo = videoTracks.find(t => t.readyState === "live" && !t.muted);
+      if (p.cameraOff) renderCameraOffAvatar(rec.ph, name);
+      else if (!p.stream) renderWaitingPlaceholder(rec.ph, "Väntar på video...");
+      else if (liveVideo) { clearPlaceholder(rec.ph); rec.ph.style.display = "none"; }
+      else renderCameraOffAvatar(rec.ph, name);
       layoutTiles();
+    }
+    function readPeerConnectionState(pc) {
+      const connState = (pc && pc.connectionState) || "";
+      const iceState = (pc && pc.iceConnectionState) || "";
+      const bad = ["failed", "closed", "disconnected"];
+      if (bad.includes(connState)) return connState;
+      if (bad.includes(iceState)) return iceState;
+      if (connState && connState !== "new") return connState;
+      return iceState || connState || "";
+    }
+    function readCandidatePair(stats) {
+      if (!stats) return null;
+      let fallback = null;
+      for (const report of stats.values()) {
+        if (!report) continue;
+        if (report.type === "transport" && report.selectedCandidatePairId) {
+          const selected = stats.get(report.selectedCandidatePairId);
+          if (selected) return selected;
+        }
+        if (report.type !== "candidate-pair") continue;
+        if (report.state === "succeeded" && (report.nominated || report.selected)) return report;
+        if (!fallback && (report.selected || report.nominated)) fallback = report;
+        if (!fallback && report.state === "succeeded") fallback = report;
+      }
+      return fallback;
+    }
+    function readStatsRttMs(stats, pair) {
+      if (pair) {
+        const rtt = typeof pair.currentRoundTripTime === "number" ? pair.currentRoundTripTime : pair.roundTripTime;
+        if (typeof rtt === "number" && Number.isFinite(rtt) && rtt >= 0) return rtt * 1000;
+      }
+      let best = null;
+      for (const report of stats.values()) {
+        if (!report || report.type !== "remote-inbound-rtp") continue;
+        const rtt = report.roundTripTime;
+        if (typeof rtt === "number" && Number.isFinite(rtt) && rtt >= 0) {
+          const ms = rtt * 1000;
+          if (best == null || ms > best) best = ms;
+        }
+      }
+      return best;
+    }
+    function readInboundTotals(stats) {
+      let packetsLost = 0, packetsReceived = 0, bytesReceived = 0, jitterMs = null, hasInbound = false;
+      for (const report of stats.values()) {
+        if (!report || report.type !== "inbound-rtp") continue;
+        const kind = report.kind || report.mediaType;
+        if (kind && kind !== "audio" && kind !== "video") continue;
+        hasInbound = true;
+        if (typeof report.packetsLost === "number" && Number.isFinite(report.packetsLost)) packetsLost += report.packetsLost;
+        if (typeof report.packetsReceived === "number" && Number.isFinite(report.packetsReceived)) packetsReceived += report.packetsReceived;
+        if (typeof report.bytesReceived === "number" && Number.isFinite(report.bytesReceived)) bytesReceived += report.bytesReceived;
+        if (typeof report.jitter === "number" && Number.isFinite(report.jitter) && report.jitter >= 0) {
+          const ms = report.jitter * 1000;
+          if (jitterMs == null || ms > jitterMs) jitterMs = ms;
+        }
+      }
+      return hasInbound ? { packetsLost, packetsReceived, bytesReceived, jitterMs } : null;
+    }
+    function describeQualityRoute(stats, pair, connectionState) {
+      if (connectionState === "failed" || connectionState === "disconnected" || connectionState === "closed") return "Ingen anslutning";
+      if (!pair) return (connectionState === "connected" || connectionState === "completed") ? "P2P" : "Ansluter...";
+      const local = pair.localCandidateId ? stats.get(pair.localCandidateId) : null;
+      const remote = pair.remoteCandidateId ? stats.get(pair.remoteCandidateId) : null;
+      const types = [local && local.candidateType, remote && remote.candidateType].filter(Boolean);
+      if (types.includes("relay")) return "P2P (relä)";
+      if (types.length > 0 && types.every(t => t === "host")) return "P2P (lokalt nät)";
+      return "P2P (direkt)";
+    }
+    function updatePeerQualityUi(peerId, snapshot) {
+      if (!snapshot) return;
+      const rec = tiles.get(tileKey(peerId, "camera"));
+      if (!rec || !rec.qBadge) return;
+      const level = Math.max(0, Math.min(4, Number(snapshot.level) || 0));
+      rec.qBadge.dataset.level = String(level);
+      const bars = rec.qBadge.querySelectorAll(".qbar");
+      for (let i = 0; i < bars.length; i++) bars[i].classList.toggle("on", i < level);
+      const desc = "Anslutningskvalitet: " + (snapshot.label || "Okänd");
+      rec.qBadge.title = desc;
+      rec.qBadge.setAttribute("aria-label", desc);
+      if (!rec.qDetails) return;
+      const values = {
+        label: snapshot.label || "–",
+        rtt: snapshot.rttMs != null ? Math.round(snapshot.rttMs) + " ms" : "–",
+        loss: snapshot.packetLossPct != null ? snapshot.packetLossPct.toFixed(1).replace(".", ",") + " %" : "–",
+        jitter: snapshot.jitterMs != null ? Math.round(snapshot.jitterMs) + " ms" : "–",
+        bitrate: snapshot.bitrateKbps != null
+          ? (snapshot.bitrateKbps >= 1000 ? (snapshot.bitrateKbps / 1000).toFixed(1).replace(".", ",") + " Mbit/s" : Math.round(snapshot.bitrateKbps) + " kbit/s")
+          : "–",
+        route: snapshot.route || "–",
+      };
+      for (const el of rec.qDetails.querySelectorAll("[data-q]")) {
+        const key = el.dataset.q;
+        if (key && Object.prototype.hasOwnProperty.call(values, key)) el.textContent = values[key];
+      }
+    }
+    async function pollPeerQuality(peerId) {
+      if (!state) return;
+      const p = state.participants.get(peerId);
+      const conn = p && (p.mediaConn || p.incomingScreenConn || p.screenConn);
+      const pc = conn && conn.peerConnection;
+      if (!p || !pc) {
+        const snap = { level: 0, label: "Ansluter...", rttMs: null, packetLossPct: null, jitterMs: null, bitrateKbps: null, route: "Ansluter...", connectionState: "connecting" };
+        qualitySnapshots.set(peerId, snap);
+        updatePeerQualityUi(peerId, snap);
+        return;
+      }
+      let stats;
+      try { stats = await pc.getStats(); } catch (e) { console.warn("getStats failed", peerId, e); return; }
+      if (!state || !state.participants.has(peerId)) return;
+      const connectionState = readPeerConnectionState(pc);
+      const pair = readCandidatePair(stats);
+      const rttMs = readStatsRttMs(stats, pair);
+      const totals = readInboundTotals(stats);
+      const jitterMs = totals ? totals.jitterMs : null;
+      let packetLossPct = null;
+      let bitrateKbps = null;
+      const now = Date.now();
+      if (totals) {
+        const prev = qualityPrev.get(peerId);
+        if (prev && prev.counters) {
+          packetLossPct = computeIntervalPacketLossPct(prev.counters, totals);
+          const elapsedMs = now - prev.timestamp;
+          if (elapsedMs > 0 && totals.bytesReceived >= prev.counters.bytesReceived) {
+            bitrateKbps = ((totals.bytesReceived - prev.counters.bytesReceived) * 8) / elapsedMs;
+          }
+        }
+        qualityPrev.set(peerId, { timestamp: now, counters: totals });
+      }
+      const classification = classifyConnectionQuality({ rttMs, packetLossPct, jitterMs, connectionState });
+      const snapshot = {
+        level: classification.level,
+        label: classification.label,
+        rttMs,
+        packetLossPct,
+        jitterMs,
+        bitrateKbps,
+        route: describeQualityRoute(stats, pair, connectionState),
+        connectionState,
+      };
+      qualitySnapshots.set(peerId, snapshot);
+      updatePeerQualityUi(peerId, snapshot);
+    }
+    async function pollAllQuality() {
+      if (!state || qualityPollBusy) return;
+      qualityPollBusy = true;
+      try {
+        const ids = Array.from(state.participants.keys());
+        for (const peerId of ids) {
+          if (!state) break;
+          await pollPeerQuality(peerId);
+        }
+      } finally {
+        qualityPollBusy = false;
+      }
+    }
+    function startQualityPolling() {
+      stopQualityPolling();
+      qualityTimer = setInterval(() => { void pollAllQuality(); }, QUALITY_POLL_MS);
+      void pollAllQuality();
+    }
+    function stopQualityPolling() {
+      if (qualityTimer) { clearInterval(qualityTimer); qualityTimer = null; }
+      qualityPollBusy = false;
+      qualitySnapshots.clear();
+      qualityPrev.clear();
+    }
+    function watchPeerConnection(pc, peerId) {
+      if (!pc || typeof pc.addEventListener !== "function") return;
+      const onStateChange = () => {
+        if (!state || !state.participants.has(peerId)) return;
+        const s = readPeerConnectionState(pc);
+        if (s === "failed" && typeof pc.restartIce === "function") { try { pc.restartIce(); } catch {} }
+        void pollPeerQuality(peerId);
+      };
+      try {
+        pc.addEventListener("iceconnectionstatechange", onStateChange);
+        pc.addEventListener("connectionstatechange", onStateChange);
+      } catch {}
+      onStateChange();
     }
     function setupCameraMediaConn(conn) {
       if (!state) { closeMc(conn); return; }
       const remotePeerId = conn.peer; const p = ensureParticipant(remotePeerId);
       if (p.mediaConn && p.mediaConn !== conn) closeMc(p.mediaConn);
       p.mediaConn = conn;
+      watchPeerConnection(conn.peerConnection, remotePeerId);
       conn.on("stream", (remoteStream) => {
         if (!state) return;
         const rp = ensureParticipant(remotePeerId); rp.stream = remoteStream;
@@ -1133,7 +1556,7 @@
         const rp = state && state.participants.get(remotePeerId); if (!rp || rp.mediaConn !== conn) return;
         rp.mediaConn = null; if (rp.stream) { stopStream(rp.stream); rp.stream = null; }
         ensureAudioMeter(remotePeerId, null);
-        const fullyGone = !rp.dataConn && !rp.screenConn && !rp.incomingScreenConn && !rp.stream && !rp.screenStream;
+        const fullyGone = !rp.dataConn && !rp.coordConn && !rp.screenConn && !rp.incomingScreenConn && !rp.stream && !rp.screenStream;
         if (fullyGone) { removeParticipant(remotePeerId); } else { removeRemoteTilesForPeer(remotePeerId); if (rp.screenStream) { const r = ensureTile(remotePeerId, "screen", rp.displayName || remotePeerId); attachStream(r, rp.screenStream, false); } updateCount(); }
         if (state && state.isCoordinator) broadcastRoster();
       });
@@ -1144,6 +1567,7 @@
       const remotePeerId = conn.peer; const p = ensureParticipant(remotePeerId);
       if (outbound) { if (p.screenConn && p.screenConn !== conn) closeMc(p.screenConn); p.screenConn = conn; }
       else { if (p.incomingScreenConn && p.incomingScreenConn !== conn) closeMc(p.incomingScreenConn); p.incomingScreenConn = conn; }
+      watchPeerConnection(conn.peerConnection, remotePeerId);
       conn.on("stream", (remoteStream) => {
         if (!state) return;
         const rp = ensureParticipant(remotePeerId); rp.screenStream = remoteStream;
@@ -1161,20 +1585,14 @@
       };
       conn.on("close", cleanup); conn.on("error", cleanup);
     }
-    function handleDataMessage(fromPeerId, data) {
+    function handleDataMessage(fromPeerId, data, viaCoordinator) {
       if (!state || !isObject(data) || typeof data.type !== "string") return;
       const type = data.type;
       if (type === "announce") {
         const peerId = safePeerId(data.peerId) || fromPeerId; const name = safeName(data.displayName, peerId);
-        ensureParticipant(peerId, name, data.isGuest === true); ensureTile(peerId, "camera", name); updateCount(); if (state.isCoordinator) broadcastRoster();
-        const localId = state.localPeer && state.localPeer.id;
-        if (localId && localId > fromPeerId) {
-          const p = state.participants.get(fromPeerId);
-          if (p && (!p.dataConn || !p.dataConn.open)) { try { const dconn = state.localPeer.connect(fromPeerId, { reliable: true, metadata: { displayName: state.localDisplayName } }); if (dconn) setupDataConn(dconn); } catch {} }
-          if (p && !p.mediaConn) placeCameraCall(fromPeerId);
-          if (state.screenStream && p && !p.screenConn) placeScreenCall(fromPeerId);
-        }
-        if (state.screenStream) { const p = state.participants.get(peerId); if (p) safeSend(p.dataConn, { type: "screen-start", peerId: state.localPeer.id, displayName: state.localDisplayName }); }
+        ensureParticipant(peerId, name, data.isGuest === true); ensureTile(peerId, "camera", name); refreshParticipantMediaUi(peerId); updateCount(); if (state.isCoordinator) broadcastRoster();
+        maybeConnectToPeer(peerId);
+        if (state.screenStream) sendToPeer(peerId, { type: "screen-start", peerId: state.localPeer.id, displayName: state.localDisplayName });
         return;
       }
       if (type === "roster" && Array.isArray(data.participants)) {
@@ -1182,20 +1600,23 @@
           if (!isObject(item)) continue;
           const peerId = safePeerId(item.peerId); const displayName = safeName(item.displayName, peerId || "Okänd");
           if (!peerId || (state.localPeer && peerId === state.localPeer.id)) continue;
-          ensureParticipant(peerId, displayName, item.isGuest === true); maybeConnectToPeer(peerId);
+          ensureParticipant(peerId, displayName, item.isGuest === true);
+          ensureTile(peerId, "camera", displayName);
+          refreshParticipantMediaUi(peerId);
+          maybeConnectToPeer(peerId);
         }
         updateCount(); return;
       }
       if (type === CHAT_TYPE) {
-        const trustedRelayer = fromPeerId === coordinatorIdFor(state.roomId);
+        const trustedRelayer = !!viaCoordinator || fromPeerId === coordinatorIdFor(state.roomId);
         const msg = parseChatPacket(data, fromPeerId, trustedRelayer);
         if (!msg) return;
         if (state.seenChatIds.has(msg.id)) return;
         appendChat(msg, false);
         if (state.isCoordinator && data.relayed !== true) {
-          for (const [peerId, p] of state.participants.entries()) {
+          for (const [peerId] of state.participants.entries()) {
             if (peerId === fromPeerId) continue;
-            safeSend(p.dataConn, Object.assign({}, msg, { relayed: true }));
+            sendToPeer(peerId, Object.assign({}, msg, { relayed: true }));
           }
         }
         return;
@@ -1230,20 +1651,50 @@
       }
       if (type === "leave" || type === "peer-left") { const peerId = safePeerId(data.peerId) || fromPeerId; removeParticipant(peerId); if (state.isCoordinator) broadcastRoster(); updateCount(); }
     }
-    function setupDataConn(conn) {
+    function setupDataConn(conn, fromCoordinatorPeer) {
       const remotePeerId = conn.peer; if (!state) return;
       if (remotePeerId === coordinatorIdFor(state.roomId)) {
+        if (state.coordinatorConn && state.coordinatorConn !== conn) closeDc(state.coordinatorConn);
         state.coordinatorConn = conn;
         conn.on("open", () => { if (!state) return; safeSend(conn, { type: "announce", peerId: state.localPeer.id, displayName: state.localDisplayName, isGuest: true }); safeSend(conn, localMediaStatePayload()); if (state.screenStream) safeSend(conn, { type: "screen-start", peerId: state.localPeer.id, displayName: state.localDisplayName }); });
-        conn.on("data", (d) => handleDataMessage(remotePeerId, d));
-        conn.on("close", () => { if (state && state.coordinatorConn === conn) state.coordinatorConn = null; if (state && !state.intentionalHangup && !state.isCoordinator) scheduleCoordinatorTakeover(); });
+        conn.on("data", (d) => {
+          const senderId = resolveCoordinatorSender(remotePeerId, d);
+          handleDataMessage(senderId, d, true);
+        });
+        conn.on("close", () => {
+          if (state && state.coordinatorConn === conn) {
+            state.coordinatorConn = null;
+            state.coordinatorLocalId = null;
+          }
+          if (state && !state.intentionalHangup && !state.isCoordinator) scheduleCoordinatorTakeover();
+        });
         conn.on("error", (err) => console.warn("coord dc error", err)); return;
       }
       const meta = conn.metadata || {}; if (meta && meta.probe) { conn.on("open", () => { try { conn.close(); } catch {} }); conn.on("error", () => {}); return; }
-      const p = ensureParticipant(remotePeerId); if (p.dataConn && p.dataConn !== conn) closeDc(p.dataConn); p.dataConn = conn;
-      conn.on("open", () => { if (!state) return; safeSend(conn, { type: "announce", peerId: state.localPeer.id, displayName: state.localDisplayName, isGuest: true }); safeSend(conn, localMediaStatePayload()); if (state.screenStream) safeSend(conn, { type: "screen-start", peerId: state.localPeer.id, displayName: state.localDisplayName }); if (state.isCoordinator) broadcastRoster(); });
-      conn.on("data", (d) => handleDataMessage(remotePeerId, d));
-      conn.on("close", () => { const rp = state && state.participants.get(remotePeerId); if (rp && rp.dataConn === conn) rp.dataConn = null; if (state && state.isCoordinator) { const rp2 = state.participants.get(remotePeerId); if (rp2 && !rp2.mediaConn && !rp2.incomingScreenConn && !rp2.screenConn && !rp2.stream && !rp2.screenStream) { removeParticipant(remotePeerId); broadcastRoster(); } else { broadcastRoster(); } } });
+      const p = ensureParticipant(remotePeerId);
+      // Connections accepted on the room coordinator peer are the guest's
+      // coordinator link. Keep them separate from a direct mesh p.dataConn so
+      // opening a direct data channel never closes the team's control link.
+      if (fromCoordinatorPeer) {
+        if (p.coordConn && p.coordConn !== conn) closeDc(p.coordConn);
+        p.coordConn = conn;
+      } else {
+        if (p.dataConn && p.dataConn !== conn) closeDc(p.dataConn);
+        p.dataConn = conn;
+      }
+      conn.on("open", () => { if (!state) return; safeSend(conn, { type: "announce", peerId: state.localPeer.id, displayName: state.localDisplayName, isGuest: !state.isCoordinator }); safeSend(conn, localMediaStatePayload()); if (state.screenStream) safeSend(conn, { type: "screen-start", peerId: state.localPeer.id, displayName: state.localDisplayName }); if (state.isCoordinator) broadcastRoster(); });
+      conn.on("data", (d) => handleDataMessage(remotePeerId, d, false));
+      conn.on("close", () => {
+        const rp = state && state.participants.get(remotePeerId);
+        if (rp) {
+          if (fromCoordinatorPeer && rp.coordConn === conn) rp.coordConn = null;
+          if (!fromCoordinatorPeer && rp.dataConn === conn) rp.dataConn = null;
+        }
+        if (state && state.isCoordinator) {
+          const rp2 = state.participants.get(remotePeerId);
+          if (rp2 && !rp2.dataConn && !rp2.coordConn && !rp2.mediaConn && !rp2.incomingScreenConn && !rp2.screenConn && !rp2.stream && !rp2.screenStream) { removeParticipant(remotePeerId); broadcastRoster(); } else { broadcastRoster(); }
+        }
+      });
       conn.on("error", (err) => console.warn("dc error", remotePeerId, err));
     }
     async function connectToCoordinator(coordinatorId, timeoutMs) {
@@ -1261,7 +1712,7 @@
       if (!state) return false;
       const coordPeer = createPeer(coordinatorId); state.coordinatorPeer = coordPeer; state.isCoordinator = true;
       let unavailable = false;
-      coordPeer.on("connection", (conn) => setupDataConn(conn));
+      coordPeer.on("connection", (conn) => setupDataConn(conn, true));
       coordPeer.on("error", (err) => { if (err && err.type === "unavailable-id") { unavailable = true; return; } console.warn("coord peer error", err); });
       try { await waitForOpen(coordPeer, 8000); console.log("Coordinator för rum:", state.roomId); return true; }
       catch (err) { state.isCoordinator = false; try { coordPeer.destroy(); } catch {} state.coordinatorPeer = null; if (connectOnUnavailable) await connectToCoordinator(coordinatorId, 3000); return false; }
@@ -1287,8 +1738,12 @@
       for (const t of screenStream.getTracks()) { if (t.id !== track.id) { try { t.stop(); } catch {} } }
       state.screenStream = screenStream;
       const rec = ensureTile("local","screen", state.localDisplayName + " (din skärm)"); attachStream(rec, screenStream, true); spotlightId = rec.key; layoutTiles();
-      for (const p of state.participants.values()) { if (!p.dataConn && !p.mediaConn) continue; if (!p.screenConn) placeScreenCall(p.peerId); }
-      broadcastScreenState(true); setToolLabel(screenBtn, "Sluta dela skärm"); screenBtn.style.backgroundColor = "#6b4f1d";
+      for (const p of state.participants.values()) {
+        const connected = !!(p.dataConn || p.coordConn || p.mediaConn || (p.peerId === state.coordinatorLocalId && state.coordinatorConn));
+        if (!connected) continue;
+        if (!p.screenConn) placeScreenCall(p.peerId);
+      }
+      broadcastScreenState(true); setScreenButtonState(true);
       track.onended = () => { stopScreenShare().catch(()=>{}); };
     }
     async function stopScreenShare() {
@@ -1297,23 +1752,36 @@
       for (const p of state.participants.values()) { if (p.screenConn) { closeMc(p.screenConn); p.screenConn = null; } }
       broadcastScreenState(false);
       const key = tileKey("local","screen"); const rec = tiles.get(key); if (rec) { try{rec.video.pause();}catch{} rec.video.srcObject=null; rec.tile.remove(); tiles.delete(key); if (spotlightId===key) spotlightId=null; layoutTiles(); }
-      setToolLabel(screenBtn, "Dela skärm"); screenBtn.style.backgroundColor = "";
+      setScreenButtonState(false);
     }
     function leaveCall(reason, isErr) {
       if (!state) return;
       const s = state; state = null; s.intentionalHangup = true;
       if (s.takeoverTimer != null) { try { clearTimeout(s.takeoverTimer); } catch {} s.takeoverTimer = null; }
-      try { const myId = s.localPeer && s.localPeer.id; for (const p of s.participants.values()) { safeSend(p.dataConn, { type: "peer-left", peerId: myId }); safeSend(p.dataConn, { type: "leave", peerId: myId }); safeSend(p.dataConn, { type: "screen-stop", peerId: myId }); } } catch {}
+      stopQualityPolling();
+      try {
+        const myId = s.localPeer && s.localPeer.id;
+        const conns = new Set();
+        for (const p of s.participants.values()) {
+          if (p.dataConn && p.dataConn.open) conns.add(p.dataConn);
+          if (p.coordConn && p.coordConn.open) conns.add(p.coordConn);
+        }
+        if (s.coordinatorConn && s.coordinatorConn.open) conns.add(s.coordinatorConn);
+        for (const payload of [{ type: "peer-left", peerId: myId }, { type: "leave", peerId: myId }, { type: "screen-stop", peerId: myId }]) {
+          for (const conn of conns) safeSend(conn, payload);
+        }
+      } catch {}
       try { for (const peerId of Array.from(s.participants.keys())) removeParticipant(peerId, s); } catch {}
       try { stopStream(s.screenStream); } catch {} s.screenStream = null;
       try { if (s.voiceIsolation) s.voiceIsolation.dispose(); } catch {} s.voiceIsolation = null;
       try { if (s.rawAudioTrack) s.rawAudioTrack.stop(); } catch {} s.rawAudioTrack = null;
       try { stopStream(s.localStream); } catch {} s.localStream = null;
-      try { closeDc(s.coordinatorConn); } catch {} s.coordinatorConn = null; try { if (s.localPeer) s.localPeer.destroy(); } catch {} s.localPeer = null; try { if (s.coordinatorPeer) s.coordinatorPeer.destroy(); } catch {} s.coordinatorPeer = null; s.isCoordinator = false;
+      try { closeDc(s.coordinatorConn); } catch {} s.coordinatorConn = null; s.coordinatorLocalId = null; try { if (s.localPeer) s.localPeer.destroy(); } catch {} s.localPeer = null; try { if (s.coordinatorPeer) s.coordinatorPeer.destroy(); } catch {} s.coordinatorPeer = null; s.isCoordinator = false;
       stopMeters(); for (const rec of Array.from(tiles.values())) { try{rec.video.pause();}catch{} rec.video.srcObject=null; rec.tile.remove(); } tiles.clear(); spotlightId = null; grid.innerHTML = "";
       try { s.seenChatIds.clear(); } catch {}
       resetChat();
-      joinBtn.disabled = false; leaveBtn.disabled = true; setToolLabel(micBtn, "Mikrofon: PÅ"); setToolLabel(camBtn, "Kamera: PÅ"); micBtn.style.backgroundColor=""; camBtn.style.backgroundColor=""; setToolLabel(screenBtn, "Dela skärm"); screenBtn.style.backgroundColor="";
+      joinBtn.disabled = false; leaveBtn.disabled = true;
+      setMicButtonState(true); setCamButtonState(true); setScreenButtonState(false); setVoiceButton(); updateFsButtonState();
       roomBadgeText.textContent = "–"; stopCallTimer(); updateCount(); setStatus(reason || "Lämnade samtalet.", !!isErr);
     }
     async function joinCall() {
@@ -1325,11 +1793,11 @@
       try { history.replaceState(null, "", "#" + roomId); } catch {}
       if (typeof Peer === "undefined") { setStatus("PeerJS kunde inte laddas. Kontrollera nätet/CDN.", true); return; }
       joinBtn.disabled = true; leaveBtn.disabled = false; setStatus("Startar kamera/mikrofon...", false); roomBadgeText.textContent = roomId; startCallTimer();
-      state = { roomId, localPeer: null, coordinatorPeer: null, coordinatorConn: null, isCoordinator: false, localStream: null, screenStream: null, participants: new Map(), localDisplayName: displayName, intentionalHangup: false, takeoverTimer: null, rawAudioTrack: null, voiceIsolation: null, seenChatIds: new Set() };
+      state = { roomId, localPeer: null, coordinatorPeer: null, coordinatorConn: null, coordinatorLocalId: null, isCoordinator: false, localStream: null, screenStream: null, participants: new Map(), localDisplayName: displayName, intentionalHangup: false, takeoverTimer: null, rawAudioTrack: null, voiceIsolation: null, seenChatIds: new Set() };
       try {
         const local = await getLocalMedia(); if (!state) return; state.localStream = local.stream; installVoiceIsolation(local.stream); if (local.note) setStatus(local.note, false);
         const localRec = ensureTile("local","camera", displayName); attachStream(localRec, local.stream, true); ensureAudioMeter("local", local.stream);
-        bindLocalUi(); startMeters(); updateCount(); await refreshDevices();
+        bindLocalUi(); syncLocalTileUi(); startMeters(); updateCount(); await refreshDevices();
         setStatus("Ansluter till signalserver...", false);
         const localPeer = createPeer(undefined); state.localPeer = localPeer;
         localPeer.on("call", (incoming) => { if (!state) return; const remotePeerId = incoming.peer; const meta = incoming.metadata || {}; const kind = meta.streamType === "screen" ? "screen" : "camera"; const name = safeName(meta.displayName, remotePeerId); ensureParticipant(remotePeerId, name); try { if (kind === "screen") { incoming.answer(); setupScreenMediaConn(incoming, false); } else { if (state.localStream) incoming.answer(state.localStream); else incoming.answer(); setupCameraMediaConn(incoming); } } catch (err) { console.warn("answer failed", err); } });
@@ -1341,6 +1809,7 @@
         const start = Date.now(); while (Date.now() - start < 2500) { if (state.coordinatorConn && state.coordinatorConn.open) break; await new Promise(r => setTimeout(r, 150)); }
         if (!state.coordinatorConn || !state.coordinatorConn.open) { const ok = await becomeCoordinator(coordId, false); if (!ok && (!state.coordinatorConn || !state.coordinatorConn.open)) { await connectToCoordinator(coordId, 2500); } }
         if (!state) return; updateCount();
+        startQualityPolling();
       } catch (err) { console.error(err); const msg = (err && err.message) ? err.message : String(err); leaveCall("Kunde inte ansluta: " + msg, true); }
     }
     joinBtn.onclick = () => { joinCall(); }; leaveBtn.onclick = () => { leaveCall("Lämnade samtalet.", false); };
